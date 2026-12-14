@@ -68,8 +68,10 @@ if [ "$BUILD_ALL" -eq 1 ]; then
   for d in dist/sdwan-linux-amd64 dist/sdwan-linux-arm64; do
     cp scripts/node-install.sh "$d/"
     for f in "$d"/sdwan-agent "$d"/nebula; do [ -f "$f" ] && chmod +x "$f"; done
-    cp configs/agent.yaml "$d/"
-    (cd "$d" && sha256sum ./* > SHA256SUMS.txt)
+    rm -f "$d/agent.yaml"
+    mkdir -p "$d/configs"
+    cp configs/agent.yaml "$d/configs/"
+    (cd "$d" && sha256sum sdwan-agent nebula node-install.sh configs/agent.yaml > SHA256SUMS.txt)
     tar czf "$d.tar.gz" -C dist "$(basename "$d")"
   done
   (cd dist && sha256sum sdwan-linux-*.tar.gz > SHA256SUMS.txt)
