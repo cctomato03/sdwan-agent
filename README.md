@@ -67,7 +67,7 @@ corepack pnpm build    # 产物 web/dist，scripts/build.sh 会自动同步到 i
 
 `internal/protocol/` 与控制面仓库的同名包是同一份契约的副本。修改任何字段、
 JSON 标签或错误码都视为**协议变更**，必须同步另一侧并在 PR 中说明。
-破坏性变更递增 `protocol.ProtocolVersion`。两侧 CI 都会检出对方仓库并执行：
+破坏性变更递增 `protocol.ProtocolVersion`。两侧 CI 都会检出对方仓库并执行（私有仓库需配置 `CROSS_REPO_TOKEN` PAT，未配置时跳过并提示）：
 
 ```bash
 bash scripts/check-protocol.sh /path/to/sdwan-controller
