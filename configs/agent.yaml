@@ -1,0 +1,20 @@
+# SD-WAN 节点 Agent 配置（安装脚本会写入 controller_url 与 enroll_token）
+sdwan:
+  public_url: ""
+  data_dir: /var/lib/sdwan
+  nebula_bin: /opt/sdwan/nebula
+  agent:
+    controller_url: ""
+    enroll_token: ""
+    data_dir: /var/lib/sdwan
+    nebula_bin: /opt/sdwan/nebula
+    interface: ""
+    backup_interface: ""
+    netwatch_interval: 10s
+    manage_nebula: true
+    heartbeat_interval: 5s
+    state_dir: /var/lib/sdwan/state
+    device_id_file: /etc/sdwan/device-id
+    setup_path: /etc/sdwan/setup.json
+    web_listen: 0.0.0.0:8181
+    web_pin_file: /etc/sdwan/web-pin

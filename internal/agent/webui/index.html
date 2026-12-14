@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SD-WAN 设备助手</title>
+<style>
+  :root { --bg:#f4f7fb; --card:#fff; --text:#1f2a37; --muted:#6b7785; --line:#e5eaf1; --brand:#2563eb; --ok:#16a34a; --warn:#d97706; --bad:#dc2626; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
+  header { background:#0f172a; color:#fff; padding:18px 24px; display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .badge { margin-left:auto; font-size:12px; background:#1e293b; padding:6px 10px; border-radius:999px; color:#cbd5e1; }
+  main { max-width:1020px; margin:24px auto; padding:0 16px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 20px; box-shadow:0 2px 8px rgba(15,23,42,.04); }
+  .card h2 { margin:0 0 14px; font-size:15px; color:#334155; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+  .kv { background:#f8fafc; border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .kv .k { font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .kv .v { font-size:14px; word-break:break-all; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  label { display:block; font-size:12px; color:var(--muted); margin:10px 0 6px; }
+  input { width:100%; padding:10px 12px; border:1px solid #cbd5e1; border-radius:9px; font-size:14px; outline:none; }
+  input:focus { border-color:var(--brand); box-shadow:0 0 0 3px rgba(37,99,235,.15); }
+  button { border:0; border-radius:9px; padding:10px 16px; font-size:14px; cursor:pointer; background:var(--brand); color:#fff; }
+  button.secondary { background:#e2e8f0; color:#334155; }
+  button.danger { background:var(--bad); }
+  button:disabled { opacity:.55; cursor:not-allowed; }
+  .status { font-weight:600; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); } .muted { color:var(--muted); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { border-bottom:1px solid var(--line); padding:10px 8px; text-align:left; }
+  th { color:var(--muted); font-weight:600; background:#f8fafc; }
+  .hint { font-size:12px; color:var(--muted); line-height:1.7; }
+  .msg { margin-top:10px; font-size:13px; min-height:18px; }
+  #login { max-width:380px; margin:80px auto; }
+  #login .card { text-align:center; }
+  #login h2 { font-size:20px; margin-bottom:6px; }
+  .code { font-family: ui-monospace,SFMono-Regular,Menlo,monospace; background:#f1f5f9; border-radius:6px; padding:2px 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>SD-WAN 设备助手</h1>
+  <span class="badge" id="version">设备本地管理界面</span>
+  <button class="secondary" id="logout" style="display:none;margin-left:8px">退出</button>
+</header>
+
+<div id="login">
+  <div class="card">
+    <h2>请输入设备 PIN</h2>
+    <p class="hint">PIN 在安装完成时会打印在终端，也可请安装人员提供（文件 /etc/sdwan/web-pin）。</p>
+    <input id="pin" type="password" inputmode="numeric" maxlength="12" placeholder="设备 PIN" autocomplete="off">
+    <div class="row" style="margin-top:14px">
+      <button id="loginBtn" style="width:100%">进入设备</button>
+    </div>
+    <div class="msg bad" id="loginMsg"></div>
+  </div>
+</div>
+
+<main id="app" style="display:none">
+  <div class="card">
+    <h2>设备概况</h2>
+    <div class="grid">
+      <div class="kv"><div class="k">设备唯一标识</div><div class="v"><span id="deviceId">-</span> <button class="secondary" id="copyId" style="padding:4px 8px;font-size:12px">复制</button></div></div>
+      <div class="kv"><div class="k">序列号 / 主机名</div><div class="v"><span id="sn">-</span> / <span id="hostname">-</span></div></div>
+      <div class="kv"><div class="k">连接状态</div><div class="v status" id="phase">-</div></div>
+      <div class="kv"><div class="k">最后心跳</div><div class="v" id="lastHeartbeat">-</div></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>授权与项目</h2>
+    <div class="grid">
+      <div class="kv"><div class="k">库存状态</div><div class="v" id="authStatus">-</div></div>
+      <div class="kv"><div class="k">设备型号</div><div class="v" id="model">-</div></div>
+      <div class="kv"><div class="k">所属项目 / 客户</div><div class="v"><span id="project">-</span> / <span id="customer">-</span></div></div>
+      <div class="kv"><div class="k">节点状态</div><div class="v" id="nodeStatus">-</div></div>
+    </div>
+    <p class="hint" id="authHint"></p>
+  </div>
+
+  <div class="card">
+    <h2>连接控制面</h2>
+    <p class="hint">设备出厂已预装软件。到项目现场后，填写控制器地址与入网令牌，保存后 Agent 自动重启并申请授权；管理员在管理端审批后会自动下发配置。</p>
+    <label>控制器地址（含端口，例如 http://10.0.0.10:8080）</label>
+    <input id="controllerUrl" placeholder="http://controller:8080">
+    <label>入网令牌（只写入本机，不会回显）</label>
+    <input id="enrollToken" type="password" placeholder="留空表示不修改已保存的令牌">
+    <div class="row" style="margin-top:14px">
+      <button id="saveBtn">保存并重新连接</button>
+      <button class="secondary" id="restartBtn">仅重启 Agent</button>
+    </div>
+    <div class="msg" id="configMsg"></div>
+  </div>
+
+  <div class="card">
+    <h2>已下发的虚拟网络</h2>
+    <table>
+      <thead><tr><th>网络 ID</th><th>虚拟 IP</th><th>角色</th><th>配置版本</th><th>应用状态</th></tr></thead>
+      <tbody id="networks"><tr><td colspan="5" class="muted">暂无</td></tr></tbody>
+    </table>
+    <p class="hint">应用状态表示本机是否已拉取并应用该版本配置；网络详情由管理端统一维护。</p>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let timer = null;
+
+async function api(path, options = {}) {
+  const res = await fetch(path, { credentials: 'same-origin', ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) } });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) { showLogin(); throw new Error('未登录'); }
+  if (!res.ok || body.code === 'error') throw new Error(body.message || ('HTTP ' + res.status));
+  return body;
+}
+
+function showLogin() {
+  $('login').style.display = 'block';
+  $('app').style.display = 'none';
+  $('logout').style.display = 'none';
+  if (timer) { clearInterval(timer); timer = null; }
+}
+function showApp() {
+  $('login').style.display = 'none';
+  $('app').style.display = 'block';
+  $('logout').style.display = 'inline-block';
+  loadStatus();
+  if (!timer) timer = setInterval(loadStatus, 5000);
+}
+
+$('loginBtn').onclick = async () => {
+  $('loginMsg').textContent = '';
+  try {
+    await api('/api/login', { method: 'POST', body: JSON.stringify({ pin: $('pin').value.trim() }) });
+    $('pin').value = '';
+    showApp();
+  } catch (e) { $('loginMsg').textContent = e.message; }
+};
+$('pin').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('loginBtn').click(); });
+$('logout').onclick = async () => { try { await api('/api/logout', { method: 'POST' }); } catch (_) {} showLogin(); };
+
+function fmtTime(v) { return v ? new Date(v).toLocaleString() : '-'; }
+const authText = { deployed:'已部署', shipped:'已出库', in_stock:'在库', reserved:'已预留', returned:'已退回', scrapped:'已报废' };
+const phaseText = { ready:'运行中', waiting:'等待审批', enrolling:'正在入网', starting:'启动中', blocked:'已阻断', error:'异常' };
+function setText(id, v, cls) { const el = $(id); el.textContent = v ?? '-'; if (cls) el.className = 'v ' + cls; }
+
+async function loadStatus() {
+  try {
+    const st = await api('/api/status');
+    setText('deviceId', st.deviceId);
+    setText('sn', st.sn); setText('hostname', st.hostname);
+    let phase = st.phase || '-', cls = '';
+    if (st.phase === 'ready') cls = 'ok'; else if (st.phase === 'waiting' || st.phase === 'enrolling') cls = 'warn'; else if (st.phase === 'error' || st.phase === 'blocked') cls = 'bad';
+    setText('phase', (phaseText[phase] || phase) + (st.message ? ' · ' + st.message : ''), cls);
+    setText('lastHeartbeat', fmtTime(st.lastHeartbeat));
+    setText('nodeStatus', st.nodeStatus || '-', st.nodeStatus === 'online' ? 'ok' : 'muted');
+    const a = st.authorization || {};
+    setText('authStatus', a.registered ? (authText[a.status] || a.status || '已登记') : (a.required ? '未登记（禁止入网）' : '未登记'), a.registered && a.status === 'deployed' ? 'ok' : (a.required ? 'bad' : 'warn'));
+    setText('model', a.modelName ? `${a.modelName} (${a.modelCode || ''})` : '-');
+    setText('project', a.project || '-'); setText('customer', a.customer || '-');
+    $('authHint').textContent = a.required && !a.registered ? '该设备未在管理端库存台账登记，管理员需先入库并出库后才能授权。' : (a.registered ? '库存/项目信息来自管理端，设备无法本地修改。' : '');
+    $('controllerUrl').value = st.controllerUrl || '';
+    $('enrollToken').placeholder = st.enrollTokenSet ? '已保存，留空表示不修改' : '请输入入网令牌';
+    const tbody = $('networks');
+    const rows = st.networks || [];
+    if (!rows.length) { tbody.innerHTML = '<tr><td colspan="5" class="muted">暂无</td></tr>'; }
+    else {
+      tbody.innerHTML = rows.map(n => `<tr><td>${n.networkId}</td><td>${n.virtualIp || '-'}</td><td>${n.role || '-'}</td><td>${n.configVersion}</td><td class="${n.applied ? 'ok' : 'warn'}">${n.applied ? '已应用' : '待应用'}</td></tr>`).join('');
+    }
+  } catch (e) { /* 401 已处理 */ }
+}
+
+$('saveBtn').onclick = async () => {
+  const url = $('controllerUrl').value.trim();
+  const token = $('enrollToken').value.trim();
+  if (!url) { $('configMsg').className = 'msg bad'; $('configMsg').textContent = '请填写控制器地址'; return; }
+  $('saveBtn').disabled = true;
+  $('configMsg').className = 'msg muted'; $('configMsg').textContent = '正在保存并重启 Agent…';
+  try {
+    await api('/api/config', { method: 'POST', body: JSON.stringify({ controllerUrl: url, enrollToken: token }) });
+    $('configMsg').className = 'msg ok'; $('configMsg').textContent = '已保存，Agent 重启后自动申请授权（约 10 秒）';
+    setTimeout(loadStatus, 12000);
+  } catch (e) {
+    $('configMsg').className = 'msg bad'; $('configMsg').textContent = e.message;
+  } finally { $('saveBtn').disabled = false; }
+};
+$('restartBtn').onclick = async () => {
+  if (!confirm('确定重启 Agent？')) return;
+  try { await api('/api/restart', { method: 'POST' }); $('configMsg').className='msg ok'; $('configMsg').textContent='正在重启…'; }
+  catch (e) { $('configMsg').className='msg bad'; $('configMsg').textContent=e.message; }
+};
+$('copyId').onclick = async () => {
+  try { await navigator.clipboard.writeText($('deviceId').textContent); $('copyId').textContent='已复制'; setTimeout(()=>$('copyId').textContent='复制',1500); } catch (_) {}
+};
+
+api('/api/status').then(() => showApp()).catch(() => showLogin());
+</script>
+</body>
+</html>
