@@ -19,8 +19,12 @@ import (
 	"github.com/cctomato03/sdwan-agent/internal/config"
 )
 
-// version 由构建参数注入（-ldflags "-X main.version=..."）。
-var version = "dev"
+// 版本信息由构建参数注入（-ldflags "-X main.Version=... -X main.Commit=..."）。
+var (
+	version   = "dev"
+	commit    = "none"
+	buildTime = "unknown"
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -55,7 +59,13 @@ func run() error {
 	flag.StringVar(&webListen, "web-listen", "", "设备本地管理界面监听地址（默认取配置 web_listen，0.0.0.0:8181）")
 	flag.StringVar(&deviceIDFile, "device-id-file", "", "不可变设备标识文件（默认 /etc/sdwan/device-id）")
 	flag.StringVar(&setupPath, "setup", "", "设备本地连接配置（默认 <state_dir>/setup.json）")
+	showVersion := flag.Bool("version", false, "显示版本信息并退出")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("sdwan-agent %s (commit %s, built at %s)\n", version, commit, buildTime)
+		return nil
+	}
 
 	if watch > 0 {
 		return runNetwatchWatch(watch, primary, backup)

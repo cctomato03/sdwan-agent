@@ -28,7 +28,7 @@ done
 VERSION="$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
 BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-LDFLAGS="-s -w -X main.Version=${VERSION} -X main.Commit=${COMMIT} -X main.BuildTime=${BUILD_TIME}"
+LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}"
 
 # 前端产物同步：web/dist 存在时更新嵌入目录；否则使用仓库内已有产物。
 if [ -f web/dist/index.html ]; then
