@@ -18,11 +18,12 @@ type AgentStatus struct {
 
 // NetworkStatus 单个虚拟网络的运行状态。
 type NetworkStatus struct {
-	NetworkID     uint64 `json:"networkId"`
-	VirtualIP     string `json:"virtualIp"`
-	Role          string `json:"role"`
-	ConfigVersion int64  `json:"configVersion"`
-	Applied       bool   `json:"applied"`
+	NetworkID      uint64 `json:"networkId"`
+	VirtualIP      string `json:"virtualIp"`
+	Role           string `json:"role"`
+	ConfigVersion  int64  `json:"configVersion"`
+	AppliedVersion int64  `json:"appliedVersion,omitempty"`
+	Applied        bool   `json:"applied"`
 }
 
 // setStatus 更新运行状态（本地 Web 并发读取）。
@@ -68,9 +69,10 @@ func (a *Agent) updateStatusAfterCycle(hb *heartbeatResult, reportIP string) {
 	a.status.Authorization = hb.Authorization
 	networks := make([]NetworkStatus, 0, len(hb.Networks))
 	for _, n := range hb.Networks {
+		appliedVersion := a.state.AppliedVersions[versionKey(n.NetworkID)]
 		networks = append(networks, NetworkStatus{
 			NetworkID: n.NetworkID, VirtualIP: n.VirtualIP, Role: n.Role,
-			ConfigVersion: n.ConfigVersion, Applied: a.state.AppliedVersions[versionKey(n.NetworkID)] >= n.ConfigVersion,
+			ConfigVersion: n.ConfigVersion, AppliedVersion: appliedVersion, Applied: appliedVersion > 0,
 		})
 	}
 	a.status.Networks = networks

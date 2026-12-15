@@ -82,13 +82,10 @@
         <ElTableColumn prop="virtualIp" label="虚拟 IP" width="150" />
         <ElTableColumn prop="role" label="角色" width="120" />
         <ElTableColumn prop="configVersion" label="配置版本" width="110" />
-        <ElTableColumn label="应用状态" width="200">
+        <ElTableColumn label="应用状态" width="140">
           <template #default="{ row }">
-            <ElTag v-if="row.appliedVersion === row.configVersion" type="success" size="small">
-              已应用
-            </ElTag>
-            <ElTag v-else-if="row.appliedVersion" type="warning" size="small">
-              已应用 v{{ row.appliedVersion }}，待更新 v{{ row.configVersion }}
+            <ElTag v-if="row.applied" type="success" size="small">
+              已应用{{ row.appliedVersion ? ` v${row.appliedVersion}` : '' }}
             </ElTag>
             <ElTag v-else type="info" size="small">待拉取</ElTag>
           </template>

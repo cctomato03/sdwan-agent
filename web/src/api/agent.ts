@@ -18,12 +18,12 @@ export interface AgentStatus {
 }
 
 export interface AgentNetwork {
-  networkId: string
+  networkId: number | string
   configVersion: number
   virtualIp: string
   role: string
   appliedVersion?: number
-  state?: string
+  applied: boolean
 }
 
 export interface AgentAuthorization {
