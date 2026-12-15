@@ -25,9 +25,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-VERSION="$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)"
-COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
-BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# 发布流水线可通过环境变量注入版本；本地构建时回落到 git describe。
+VERSION="${VERSION:-$(git describe --tags --always --dirty 2>/dev/null | sed 's/^v//' || echo dev)}"
+COMMIT="${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}"
+BUILD_TIME="${BUILD_TIME:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}"
 
 # 前端产物同步：web/dist 存在时更新嵌入目录；否则使用仓库内已有产物。
