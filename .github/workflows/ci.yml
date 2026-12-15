@@ -58,8 +58,31 @@ jobs:
       - name: go test
         run: go test ./... -count=1 -timeout 600s
 
+  frontend:
+    name: 前端校验（类型检查 + 构建）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: 安装依赖与构建
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
   build:
     name: 构建冒烟（amd64 + arm64）
+    needs: [backend, frontend]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -68,10 +91,27 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: 构建前端并同步到嵌入目录
+        run: |
+          (cd web && pnpm install --frozen-lockfile && pnpm build)
+          rm -rf internal/agent/webdist
+          cp -r web/dist internal/agent/webdist
+
       - name: 构建 amd64 / arm64
         run: |
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/sdwan-agent-amd64 ./cmd/agent
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/sdwan-agent-arm64 ./cmd/agent
+          /tmp/sdwan-agent-amd64 -version
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/nebula-amd64 github.com/slackhq/nebula/cmd/nebula
 
       - name: 上传产物

@@ -71,7 +71,13 @@ if [ "$BUILD_ALL" -eq 1 ]; then
     rm -f "$d/agent.yaml"
     mkdir -p "$d/configs"
     cp configs/agent.yaml "$d/configs/"
-    (cd "$d" && sha256sum sdwan-agent nebula node-install.sh configs/agent.yaml > SHA256SUMS.txt)
+    {
+      echo "version=${VERSION}"
+      echo "commit=${COMMIT}"
+      echo "build_time=${BUILD_TIME}"
+      echo "platform=linux-${d##*-}"
+    } > "$d/VERSION.txt"
+    (cd "$d" && sha256sum sdwan-agent nebula node-install.sh configs/agent.yaml VERSION.txt > SHA256SUMS.txt)
     tar czf "$d.tar.gz" -C dist "$(basename "$d")"
   done
   (cd dist && sha256sum sdwan-linux-*.tar.gz > SHA256SUMS.txt)
