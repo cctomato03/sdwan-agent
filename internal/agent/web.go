@@ -6,42 +6,42 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
-)
 
-//go:embed webui/index.html
-var webIndexHTML []byte
+	"github.com/gin-gonic/gin"
+	"github.com/golang-jwt/jwt/v5"
+)
 
 //go:embed all:webdist
 var webDistFS embed.FS
 
-// WebServer 设备本地管理界面（默认 0.0.0.0:8181）。
+// WebServer 设备本地管理平台（默认 0.0.0.0:8181）。
 //
-// 设备出厂预装后，现场人员通过浏览器连接设备，输入 PIN 后可查看设备标识、授权/
-// 项目信息，并填写控制器地址与入网令牌。保存后 Agent 自动重启并申请授权。
+// 前端复用 Web Basic（Web Admin Pro）脚手架，后端按脚手架约定提供
+// /api/v1/auth/*、/api/v1/public/* 与 /api/v1/agent/* 接口。
+// 设备侧不依赖 MySQL/Redis：认证使用 PIN + JWT，菜单为固定设备页面。
 type WebServer struct {
-	agent   *Agent
-	listen  string
-	pin     string
-	log     *slog.Logger
-	mu      sync.Mutex
-	session map[string]time.Time
-	fails   map[string]*failState
+	agent  *Agent
+	listen string
+	pin    string
+	log    *slog.Logger
+	secret []byte
+	mu     sync.Mutex
+	fails  map[string]*failState
 	// restart 供测试注入；默认 exec 自身。
 	restart func()
+	engine  *gin.Engine
 }
 
 type failState struct {
@@ -61,9 +61,11 @@ func NewWebServer(a *Agent, listen string) (*WebServer, error) {
 	}
 	w := &WebServer{
 		agent: a, listen: listen, pin: pin, log: a.log,
-		session: make(map[string]time.Time), fails: make(map[string]*failState),
+		fails: make(map[string]*failState),
 	}
 	w.restart = w.restartSelf
+	w.secret = loadOrCreateJWTSecret(a.cfg.StateDir)
+	w.engine = w.buildEngine()
 	return w, nil
 }
 
@@ -72,23 +74,7 @@ func (w *WebServer) Start(ctx context.Context) {
 	if w == nil {
 		return
 	}
-	mux := http.NewServeMux()
-	// 新版 Vue 界面：/app/ 前缀托管 web/dist 构建产物（hash 路由）。
-	if dist, err := fs.Sub(webDistFS, "webdist"); err == nil {
-		mux.Handle("/app/", w.spaHandler(dist))
-	}
-	// 旧版单页：保留 / 兼容已有现场使用习惯。
-	mux.HandleFunc("/", w.handleIndex)
-	mux.HandleFunc("/api/login", w.handleLogin)
-	mux.HandleFunc("/api/logout", w.handleLogout)
-	mux.HandleFunc("/api/status", w.auth(w.handleStatus))
-	mux.HandleFunc("/api/config", w.auth(w.handleConfig))
-	mux.HandleFunc("/api/restart", w.auth(w.handleRestart))
-	mux.HandleFunc("/api/device", w.auth(w.handleDevice))
-	mux.HandleFunc("/api/logs", w.auth(w.handleLogs))
-	mux.HandleFunc("/api/version", w.auth(w.handleVersion))
-	mux.HandleFunc("/api/pin", w.auth(w.handleChangePIN))
-	srv := &http.Server{Addr: w.listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: w.listen, Handler: w.engine, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -96,169 +82,255 @@ func (w *WebServer) Start(ctx context.Context) {
 		_ = srv.Shutdown(sctx)
 	}()
 	go func() {
-		w.log.Info("设备本地管理界面已启动", "listen", w.listen, "pinFile", w.agent.cfg.WebPINFile)
+		w.log.Info("设备本地管理平台已启动", "listen", w.listen, "pinFile", w.agent.cfg.WebPINFile)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			w.log.Error("设备本地管理界面异常退出", "err", err)
+			w.log.Error("设备本地管理平台异常退出", "err", err)
 		}
 	}()
 }
 
-func (w *WebServer) handleIndex(rw http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(rw, r)
-		return
+func (w *WebServer) buildEngine() *gin.Engine {
+	gin.SetMode(gin.ReleaseMode)
+	r := gin.New()
+	r.Use(gin.Recovery())
+
+	api := r.Group("/api/v1")
+	{
+		api.GET("/auth/captcha", w.handleCaptcha)
+		api.POST("/auth/login", w.handleLogin)
+		api.POST("/auth/refresh", w.handleRefresh)
+		api.POST("/auth/logout", w.handleLogout)
+		api.GET("/public/site-config", w.handleSiteConfig)
+		api.GET("/public/password-policy", w.handlePasswordPolicy)
+		api.GET("/system/configs/public", w.handlePublicConfig)
+
+		auth := api.Group("", w.authRequired())
+		{
+			auth.GET("/auth/userinfo", w.handleUserInfo)
+			auth.GET("/auth/routes", w.handleRoutes)
+
+			auth.GET("/agent/status", w.handleStatus)
+			auth.POST("/agent/config", w.handleConfig)
+			auth.POST("/agent/restart", w.handleRestart)
+			auth.GET("/agent/device", w.handleDevice)
+			auth.GET("/agent/logs", w.handleLogs)
+			auth.GET("/agent/version", w.handleVersion)
+			auth.POST("/agent/pin", w.handleChangePIN)
+
+			// 脚手架空布局会轮询通知中心；设备侧固定返回空数据。
+			auth.GET("/my/summary", w.handleEmptySummary)
+			auth.GET("/my/todos", w.handleEmptyPage)
+			auth.GET("/my/notices", w.handleEmptyPage)
+			auth.GET("/messages", w.handleEmptyPage)
+			auth.PUT("/messages/read-all", func(c *gin.Context) { ok(c, gin.H{"updated": 0}) })
+		}
 	}
-	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
-	rw.Header().Set("Cache-Control", "no-store")
-	_, _ = rw.Write(webIndexHTML)
+
+	r.NoRoute(w.serveSPA)
+	return r
 }
 
-func (w *WebServer) handleLogin(rw http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(rw, http.StatusMethodNotAllowed, map[string]any{"code": "error", "message": "method not allowed"})
-		return
+// ------------------------------- 认证 --------------------------------------
+
+type webClaims struct {
+	UserID   string `json:"uid"`
+	Username string `json:"username"`
+	IsSuper  bool   `json:"isSuper"`
+	Kind     string `json:"kind"`
+	jwt.RegisteredClaims
+}
+
+const (
+	tokenAccess  = "access"
+	tokenRefresh = "refresh"
+	accessTTL    = 12 * time.Hour
+	refreshTTL   = 7 * 24 * time.Hour
+)
+
+func (w *WebServer) issueTokens() (string, string, int64, error) {
+	now := time.Now()
+	access := webClaims{
+		UserID: "1", Username: "admin", IsSuper: true, Kind: tokenAccess,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer: "sdwan-agent", Subject: "1",
+			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(accessTTL)),
+		},
 	}
-	ip := clientIP(r)
+	refresh := webClaims{
+		UserID: "1", Username: "admin", IsSuper: true, Kind: tokenRefresh,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer: "sdwan-agent", Subject: "1",
+			IssuedAt: jwt.NewNumericDate(now), ExpiresAt: jwt.NewNumericDate(now.Add(refreshTTL)),
+		},
+	}
+	a, err := jwt.NewWithClaims(jwt.SigningMethodHS256, access).SignedString(w.secret)
+	if err != nil {
+		return "", "", 0, err
+	}
+	r, err := jwt.NewWithClaims(jwt.SigningMethodHS256, refresh).SignedString(w.secret)
+	if err != nil {
+		return "", "", 0, err
+	}
+	return a, r, int64(accessTTL.Seconds()), nil
+}
+
+func (w *WebServer) parseToken(raw, kind string) (*webClaims, error) {
+	claims := &webClaims{}
+	tok, err := jwt.ParseWithClaims(raw, claims, func(t *jwt.Token) (any, error) {
+		if t.Method != jwt.SigningMethodHS256 {
+			return nil, errors.New("unexpected signing method")
+		}
+		return w.secret, nil
+	})
+	if err != nil || !tok.Valid || claims.Kind != kind {
+		return nil, errors.New("invalid token")
+	}
+	return claims, nil
+}
+
+func (w *WebServer) authRequired() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		raw := strings.TrimSpace(strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer"))
+		if raw == "" {
+			unauthorized(c, "请先登录")
+			return
+		}
+		if _, err := w.parseToken(raw, tokenAccess); err != nil {
+			unauthorized(c, "登录已过期")
+			return
+		}
+		c.Next()
+	}
+}
+
+func (w *WebServer) handleLogin(c *gin.Context) {
+	ip := clientIP(c.Request)
 	if !w.allowAttempt(ip) {
-		writeJSON(rw, http.StatusTooManyRequests, map[string]any{"code": "error", "message": "尝试次数过多，请 1 分钟后再试"})
+		fail(c, http.StatusTooManyRequests, "尝试次数过多，请 1 分钟后再试")
 		return
 	}
-	var req struct {
-		PIN string `json:"pin"`
+	pin := strings.TrimSpace(c.Query("pin"))
+	if pin == "" {
+		pin = strings.TrimSpace(c.Query("password"))
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(rw, http.StatusBadRequest, map[string]any{"code": "error", "message": "请求格式错误"})
+	if pin == "" {
+		var body struct {
+			PIN      string `json:"pin"`
+			Password string `json:"password"`
+		}
+		if err := c.ShouldBindJSON(&body); err == nil {
+			if body.PIN != "" {
+				pin = body.PIN
+			} else {
+				pin = body.Password
+			}
+		}
+	}
+	if pin == "" {
+		fail(c, http.StatusBadRequest, "请输入设备 PIN")
 		return
 	}
-	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.PIN)), []byte(w.pin)) != 1 {
-		w.markFail(ip)
-		writeJSON(rw, http.StatusUnauthorized, map[string]any{"code": "error", "message": "PIN 不正确"})
-		return
-	}
-	token := randomToken(24)
 	w.mu.Lock()
-	w.session[token] = time.Now().Add(12 * time.Hour)
+	current := w.pin
 	w.mu.Unlock()
+	if subtle.ConstantTimeCompare([]byte(pin), []byte(current)) != 1 {
+		w.markFail(ip)
+		unauthorized(c, "PIN 不正确")
+		return
+	}
+	access, refresh, expires, err := w.issueTokens()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "签发登录令牌失败")
+		return
+	}
 	w.clearFail(ip)
-	http.SetCookie(rw, &http.Cookie{
-		Name: "sdwan_device_session", Value: token, Path: "/", HttpOnly: true,
-		SameSite: http.SameSiteStrictMode, MaxAge: 12 * 3600,
-	})
-	writeJSON(rw, http.StatusOK, map[string]any{"code": "ok"})
+	ok(c, gin.H{"accessToken": access, "refreshToken": refresh, "expiresIn": expires})
 }
 
-func (w *WebServer) handleLogout(rw http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie("sdwan_device_session"); err == nil {
-		w.mu.Lock()
-		delete(w.session, c.Value)
-		w.mu.Unlock()
+func (w *WebServer) handleRefresh(c *gin.Context) {
+	var body struct {
+		RefreshToken string `json:"refreshToken"`
 	}
-	http.SetCookie(rw, &http.Cookie{Name: "sdwan_device_session", Value: "", Path: "/", MaxAge: -1})
-	writeJSON(rw, http.StatusOK, map[string]any{"code": "ok"})
-}
-
-func (w *WebServer) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(rw http.ResponseWriter, r *http.Request) {
-		c, err := r.Cookie("sdwan_device_session")
-		if err != nil {
-			writeJSON(rw, http.StatusUnauthorized, map[string]any{"code": "error", "message": "请先登录"})
-			return
-		}
-		w.mu.Lock()
-		exp, ok := w.session[c.Value]
-		if ok && time.Now().After(exp) {
-			delete(w.session, c.Value)
-			ok = false
-		}
-		w.mu.Unlock()
-		if !ok {
-			writeJSON(rw, http.StatusUnauthorized, map[string]any{"code": "error", "message": "登录已过期"})
-			return
-		}
-		next(rw, r)
+	if err := c.ShouldBindJSON(&body); err != nil || strings.TrimSpace(body.RefreshToken) == "" {
+		unauthorized(c, "缺少刷新令牌")
+		return
 	}
+	if _, err := w.parseToken(body.RefreshToken, tokenRefresh); err != nil {
+		unauthorized(c, "刷新令牌已过期")
+		return
+	}
+	access, refresh, expires, err := w.issueTokens()
+	if err != nil {
+		fail(c, http.StatusInternalServerError, "刷新登录令牌失败")
+		return
+	}
+	ok(c, gin.H{"accessToken": access, "refreshToken": refresh, "expiresIn": expires})
 }
 
-func (w *WebServer) handleStatus(rw http.ResponseWriter, r *http.Request) {
-	st := w.agent.Status()
-	hostname, _ := os.Hostname()
-	writeJSON(rw, http.StatusOK, map[string]any{
-		"code":     "ok",
-		"deviceId": st.DeviceID, "sn": w.agent.cfg.SN, "hostname": hostname,
-		"controllerUrl":  w.agent.cfg.ControllerURL,
-		"enrollTokenSet": strings.TrimSpace(w.agent.cfg.EnrollToken) != "",
-		"phase":          st.Phase, "message": st.Message, "enrollment": st.Enrollment,
-		"nodeId": st.NodeID, "nodeStatus": st.NodeStatus,
-		"lastHeartbeat": st.LastHeartbeat, "networks": st.Networks,
-		"authorization": st.Authorization,
+func (w *WebServer) handleLogout(c *gin.Context) { ok(c, nil) }
+
+func (w *WebServer) handleCaptcha(c *gin.Context) {
+	ok(c, gin.H{"enabled": false, "captchaId": "", "image": ""})
+}
+
+func (w *WebServer) handleUserInfo(c *gin.Context) {
+	ok(c, gin.H{
+		"user": gin.H{
+			"userId": "1", "tenantId": "1", "username": "admin", "nickname": "设备管理员",
+			"deptId": "0", "deptName": "本地设备", "avatar": "", "email": "", "mobile": "",
+			"sex": 0, "isSuper": true, "dataScope": 1, "roles": []string{"R_SUPER"},
+		},
+		"permissions": []string{"*"},
+		"menus":       []any{},
 	})
 }
 
-func (w *WebServer) handleConfig(rw http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(rw, http.StatusMethodNotAllowed, map[string]any{"code": "error", "message": "method not allowed"})
-		return
-	}
-	var req struct {
-		ControllerURL string `json:"controllerUrl"`
-		EnrollToken   string `json:"enrollToken"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeJSON(rw, http.StatusBadRequest, map[string]any{"code": "error", "message": "请求格式错误"})
-		return
-	}
-	rawURL := strings.TrimSpace(req.ControllerURL)
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]any{"code": "error", "message": "控制器地址必须以 http:// 或 https:// 开头并包含主机名"})
-		return
-	}
-	token := strings.TrimSpace(req.EnrollToken)
-	old, _ := LoadSetup(w.agent.cfg.SetupPath)
-	if token == "" {
-		if old != nil {
-			token = old.EnrollToken
-		}
-		if token == "" {
-			token = strings.TrimSpace(w.agent.cfg.EnrollToken)
-		}
-	}
-	if token == "" {
-		writeJSON(rw, http.StatusBadRequest, map[string]any{"code": "error", "message": "首次配置必须填写入网令牌"})
-		return
-	}
-	if err := SaveSetup(w.agent.cfg.SetupPath, &Setup{ControllerURL: strings.TrimRight(rawURL, "/"), EnrollToken: token}); err != nil {
-		writeJSON(rw, http.StatusInternalServerError, map[string]any{"code": "error", "message": "保存配置失败: " + err.Error()})
-		return
-	}
-	writeJSON(rw, http.StatusOK, map[string]any{"code": "ok", "message": "已保存，正在重启 Agent"})
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		if w.restart != nil {
-			w.restart()
-		} else {
-			w.restartSelf()
-		}
-	}()
+func (w *WebServer) handleRoutes(c *gin.Context) {
+	ok(c, []gin.H{
+		{"id": "1", "parentId": "0", "path": "/overview", "name": "AgentOverview",
+			"component": "/agent/overview", "meta": gin.H{"title": "设备概况", "icon": "ri:computer-line", "sort": 1}},
+		{"id": "2", "parentId": "0", "path": "/connection", "name": "AgentConnection",
+			"component": "/agent/connection", "meta": gin.H{"title": "连接控制面", "icon": "ri:links-line", "sort": 2}},
+		{"id": "3", "parentId": "0", "path": "/device", "name": "AgentDevice",
+			"component": "/agent/device", "meta": gin.H{"title": "本地设备", "icon": "ri:hard-drive-2-line", "sort": 3}},
+		{"id": "4", "parentId": "0", "path": "/logs", "name": "AgentLogs",
+			"component": "/agent/logs", "meta": gin.H{"title": "运行日志", "icon": "ri:file-list-3-line", "sort": 4}},
+		{"id": "5", "parentId": "0", "path": "/about", "name": "AgentAbout",
+			"component": "/agent/about", "meta": gin.H{"title": "关于", "icon": "ri:information-line", "sort": 5}},
+	})
 }
 
-func (w *WebServer) handleRestart(rw http.ResponseWriter, r *http.Request) {
-	writeJSON(rw, http.StatusOK, map[string]any{"code": "ok", "message": "正在重启"})
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		if w.restart != nil {
-			w.restart()
-		} else {
-			w.restartSelf()
-		}
-	}()
+// ---------------------------- 脚手架公开配置 --------------------------------
+
+func (w *WebServer) handleSiteConfig(c *gin.Context) {
+	ok(c, gin.H{
+		"siteName": "SD-WAN 设备助手", "siteLogo": "", "loginBg": "",
+		"loginDesc":       "设备本地管理平台",
+		"loginSubTitle":   "输入设备 PIN 查看设备状态、配置控制面连接与本地运行信息",
+		"registerEnabled": false,
+	})
 }
 
-func (w *WebServer) restartSelf() {
-	if err := syscall.Exec(os.Args[0], os.Args, os.Environ()); err != nil {
-		w.log.Error("重启 Agent 失败，请手动重启服务", "err", err)
-	}
+func (w *WebServer) handlePasswordPolicy(c *gin.Context) {
+	ok(c, gin.H{
+		"minLength": 6, "requireUpper": false, "requireLower": false, "requireDigit": false,
+		"description": "设备 PIN 为 6 位数字",
+	})
 }
+
+func (w *WebServer) handlePublicConfig(c *gin.Context) {
+	ok(c, gin.H{"sys.login.slider": "false", "sys.login.captcha": "false"})
+}
+
+func (w *WebServer) handleEmptySummary(c *gin.Context) {
+	ok(c, gin.H{"unreadMessages": 0, "pendingTodos": 0, "overdueTodos": 0, "unreadNotices": 0})
+}
+
+func (w *WebServer) handleEmptyPage(c *gin.Context) {
+	ok(c, gin.H{"list": []any{}, "total": 0, "page": 1, "pageSize": 10})
+}
+
+// ------------------------------ 登录限流 -----------------------------------
 
 func (w *WebServer) allowAttempt(ip string) bool {
 	w.mu.Lock()
@@ -296,11 +368,24 @@ func (w *WebServer) clearFail(ip string) {
 	w.mu.Unlock()
 }
 
-func writeJSON(rw http.ResponseWriter, status int, body any) {
-	rw.Header().Set("Content-Type", "application/json; charset=utf-8")
-	rw.Header().Set("Cache-Control", "no-store")
-	rw.WriteHeader(status)
-	_ = json.NewEncoder(rw).Encode(body)
+func (w *WebServer) restartSelf() {
+	if err := syscall.Exec(os.Args[0], os.Args, os.Environ()); err != nil {
+		w.log.Error("重启 Agent 失败，请手动重启服务", "err", err)
+	}
+}
+
+// ------------------------------- 工具 --------------------------------------
+
+func ok(c *gin.Context, data any) {
+	c.JSON(http.StatusOK, gin.H{"code": 0, "message": "success", "data": data})
+}
+
+func fail(c *gin.Context, status int, message string) {
+	c.JSON(status, gin.H{"code": status, "message": message, "data": nil})
+}
+
+func unauthorized(c *gin.Context, message string) {
+	c.JSON(http.StatusUnauthorized, gin.H{"code": 20001, "message": message, "data": nil})
 }
 
 func clientIP(r *http.Request) string {
@@ -313,7 +398,7 @@ func clientIP(r *http.Request) string {
 func randomToken(n int) string {
 	buf := make([]byte, n)
 	if _, err := rand.Read(buf); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
+		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(buf)
 }
@@ -338,4 +423,65 @@ func loadOrCreatePIN(path string) (string, error) {
 		return "", fmt.Errorf("写入 PIN 失败: %w", err)
 	}
 	return pin, nil
+}
+
+func writePINFile(file, pin string) error {
+	if file == "" {
+		return fmt.Errorf("未配置 PIN 文件路径")
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	tmp := file + ".tmp"
+	if err := os.WriteFile(tmp, []byte(pin+"\n"), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file)
+}
+
+// loadOrCreateJWTSecret 持久化本地登录密钥，重启后已登录会话仍然有效。
+func loadOrCreateJWTSecret(stateDir string) []byte {
+	if stateDir == "" {
+		stateDir = "."
+	}
+	path := filepath.Join(stateDir, "web-jwt.key")
+	if raw, err := os.ReadFile(path); err == nil && len(raw) >= 32 {
+		return raw
+	}
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return []byte(randomToken(32))
+	}
+	_ = os.MkdirAll(stateDir, 0o700)
+	_ = os.WriteFile(path, buf, 0o600)
+	return buf
+}
+
+// serveSPA 托管 Web Basic 构建产物，未命中的非 API 路径回退 index.html。
+func (w *WebServer) serveSPA(c *gin.Context) {
+	if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+		fail(c, http.StatusNotFound, "接口不存在")
+		return
+	}
+	dist, err := fs.Sub(webDistFS, "webdist")
+	if err != nil {
+		c.String(http.StatusNotFound, "前端产物未就绪")
+		return
+	}
+	p := strings.TrimPrefix(c.Request.URL.Path, "/")
+	if p != "" {
+		if st, err := fs.Stat(dist, p); err == nil && !st.IsDir() {
+			if strings.HasPrefix(p, "assets/") {
+				c.Header("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			http.FileServer(http.FS(dist)).ServeHTTP(c.Writer, c.Request)
+			return
+		}
+	}
+	index, err := fs.ReadFile(dist, "index.html")
+	if err != nil {
+		c.String(http.StatusNotFound, "index.html 不存在")
+		return
+	}
+	c.Data(http.StatusOK, "text/html; charset=utf-8", index)
 }

@@ -2,20 +2,21 @@ package agent
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// TestWebServerLoginAndStatus 本地管理界面：PIN 登录、状态读取、未登录拒绝、错误 PIN 限流。
-func TestWebServerLoginAndStatus(t *testing.T) {
+// newTestWeb 构造本地管理平台（不启动监听，直接打 httptest）。
+func newTestWeb(t *testing.T) (*WebServer, *Agent) {
+	t.Helper()
 	dir := t.TempDir()
 	cfg, err := (Config{
 		ControllerURL: "http://127.0.0.1:1", DataDir: dir, SN: "SN-WEB",
+		StateDir:     dir,
 		DeviceIDFile: filepath.Join(dir, "device-id"), SetupPath: filepath.Join(dir, "setup.json"),
 		WebPINFile: filepath.Join(dir, "web-pin"),
 	}).normalized()
@@ -30,68 +31,223 @@ func TestWebServerLoginAndStatus(t *testing.T) {
 	a.status.Phase = "waiting"
 	a.status.Message = "等待管理员审批入网"
 	a.statusMu.Unlock()
-
 	web, err := NewWebServer(a, "127.0.0.1:0")
 	if err != nil || web == nil {
 		t.Fatalf("创建本地 Web 失败: %v", err)
 	}
 	web.restart = func() {}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", web.handleIndex)
-	mux.HandleFunc("/api/login", web.handleLogin)
-	mux.HandleFunc("/api/status", web.auth(web.handleStatus))
-	mux.HandleFunc("/api/config", web.auth(web.handleConfig))
-	srv := httptest.NewServer(mux)
+	return web, a
+}
+
+// login 走脚手架登录接口，返回 access token。
+func login(t *testing.T, web *WebServer, pin string) (string, int) {
+	t.Helper()
+	srv := httptest.NewServer(web.engine)
 	defer srv.Close()
-
-	jar, _ := cookiejar.New(nil)
-	client := &http.Client{Jar: jar}
-
-	// 未登录访问状态
-	resp, err := client.Get(srv.URL + "/api/status")
+	body := `{"username":"admin","password":"` + pin + `"}`
+	resp, err := http.Post(srv.URL+"/api/v1/auth/login", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("未登录应 401，实际 %d", resp.StatusCode)
-	}
-
-	// 错误 PIN
-	resp, _ = client.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"pin":"000000x"}`))
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("错误 PIN 应 401，实际 %d", resp.StatusCode)
-	}
-
-	// 正确 PIN
-	body, _ := io.ReadAll(resp.Body)
-	_ = body
-	resp, _ = client.Post(srv.URL+"/api/login", "application/json", strings.NewReader(`{"pin":"`+web.pin+`"}`))
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("正确 PIN 应通过，实际 %d", resp.StatusCode)
+		return "", resp.StatusCode
+	}
+	var out struct {
+		Code int `json:"code"`
+		Data struct {
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Data.AccessToken == "" {
+		t.Fatalf("登录响应缺少 accessToken: %v", err)
+	}
+	return out.Data.AccessToken, resp.StatusCode
+}
+
+func getJSON(t *testing.T, url, token string, out any) int {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodGet, url, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		_ = json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.StatusCode
+}
+
+// TestWebServerLoginAndStatus 本地管理平台：PIN 登录、状态读取、未登录拒绝、错误 PIN。
+func TestWebServerLoginAndStatus(t *testing.T) {
+	web, a := newTestWeb(t)
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+
+	if code := getJSON(t, srv.URL+"/api/v1/agent/status", "", nil); code != http.StatusUnauthorized {
+		t.Fatalf("未登录应 401，实际 %d", code)
+	}
+	if _, code := login(t, web, "000000x"); code != http.StatusUnauthorized {
+		t.Fatalf("错误 PIN 应 401，实际 %d", code)
+	}
+	token, _ := login(t, web, web.pin)
+
+	var out struct {
+		Code int `json:"code"`
+		Data struct {
+			DeviceID string `json:"deviceId"`
+			Phase    string `json:"phase"`
+			SN       string `json:"sn"`
+		} `json:"data"`
+	}
+	if code := getJSON(t, srv.URL+"/api/v1/agent/status", token, &out); code != http.StatusOK {
+		t.Fatalf("登录后状态应 200，实际 %d", code)
+	}
+	if out.Data.DeviceID != a.deviceID || out.Data.Phase != "waiting" || out.Data.SN != "SN-WEB" {
+		t.Fatalf("状态内容不正确: %+v", out.Data)
+	}
+}
+
+// TestWebServerRoutesAndSiteConfig 脚手架约定的路由与站点配置。
+func TestWebServerRoutesAndSiteConfig(t *testing.T) {
+	web, _ := newTestWeb(t)
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+
+	var site struct {
+		Data struct {
+			SiteName string `json:"siteName"`
+		} `json:"data"`
+	}
+	if code := getJSON(t, srv.URL+"/api/v1/public/site-config", "", &site); code != http.StatusOK || site.Data.SiteName == "" {
+		t.Fatalf("站点配置异常: code=%d %+v", code, site.Data)
 	}
 
-	resp, _ = client.Get(srv.URL + "/api/status")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("登录后状态应 200，实际 %d", resp.StatusCode)
+	token, _ := login(t, web, web.pin)
+	var routes struct {
+		Data []struct {
+			Path      string `json:"path"`
+			Component string `json:"component"`
+		} `json:"data"`
 	}
-	var out map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&out)
-	if out["deviceId"] != a.deviceID || out["phase"] != "waiting" || out["sn"] != "SN-WEB" {
-		t.Fatalf("状态内容不正确: %+v", out)
+	if code := getJSON(t, srv.URL+"/api/v1/auth/routes", token, &routes); code != http.StatusOK {
+		t.Fatalf("路由接口应 200，实际 %d", code)
+	}
+	seen := map[string]string{}
+	for _, r := range routes.Data {
+		seen[r.Path] = r.Component
+	}
+	for _, want := range []string{"/overview", "/connection", "/device", "/logs", "/about"} {
+		if seen[want] == "" {
+			t.Fatalf("缺少路由 %s，实际 %v", want, seen)
+		}
+	}
+	for path, comp := range seen {
+		if !strings.HasPrefix(comp, "/agent/") {
+			t.Fatalf("路由 %s 组件路径应为 /agent/*，实际 %s", path, comp)
+		}
 	}
 
-	// 非法控制器地址
-	resp, _ = client.Post(srv.URL+"/api/config", "application/json", strings.NewReader(`{"controllerUrl":"ftp://x","enrollToken":"t"}`))
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("非法控制器地址应 400，实际 %d", resp.StatusCode)
+	var user struct {
+		Data struct {
+			User struct {
+				Roles []string `json:"roles"`
+			} `json:"user"`
+		} `json:"data"`
 	}
-	// 合法保存（不触发真正的 restart 进程替换在测试中：仅校验写入）。
-	resp, _ = client.Post(srv.URL+"/api/config", "application/json", strings.NewReader(`{"controllerUrl":"http://ctl:8080","enrollToken":"tok-1"}`))
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("保存配置应成功，实际 %d", resp.StatusCode)
+	if code := getJSON(t, srv.URL+"/api/v1/auth/userinfo", token, &user); code != http.StatusOK || len(user.Data.User.Roles) == 0 {
+		t.Fatalf("用户信息异常: code=%d", code)
 	}
-	s, _ := LoadSetup(cfg.SetupPath)
+}
+
+// TestWebServerConfigSave 保存控制器地址与入网令牌。
+func TestWebServerConfigSave(t *testing.T) {
+	web, _ := newTestWeb(t)
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+	token, _ := login(t, web, web.pin)
+
+	post := func(body string) int {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/agent/config", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post(`{"controllerUrl":"ftp://x","enrollToken":"t"}`); code != http.StatusBadRequest {
+		t.Fatalf("非法控制器地址应 400，实际 %d", code)
+	}
+	if code := post(`{"controllerUrl":"http://ctl:8080","enrollToken":"tok-1"}`); code != http.StatusOK {
+		t.Fatalf("保存配置应成功，实际 %d", code)
+	}
+	s, _ := LoadSetup(web.agent.cfg.SetupPath)
 	if s == nil || s.ControllerURL != "http://ctl:8080" || s.EnrollToken != "tok-1" {
 		t.Fatalf("setup 未写入: %+v", s)
 	}
+}
+
+// TestWebServerRefreshAndPin 刷新令牌与修改 PIN。
+func TestWebServerRefreshAndPin(t *testing.T) {
+	web, _ := newTestWeb(t)
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/api/v1/auth/login", "application/json",
+		strings.NewReader(`{"username":"admin","password":"`+web.pin+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loginOut struct {
+		Data struct {
+			AccessToken  string `json:"accessToken"`
+			RefreshToken string `json:"refreshToken"`
+		} `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&loginOut)
+	resp.Body.Close()
+
+	resp, err = http.Post(srv.URL+"/api/v1/auth/refresh", "application/json",
+		strings.NewReader(`{"refreshToken":"`+loginOut.Data.RefreshToken+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("刷新令牌应 200，实际 %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	newPIN := "123456"
+	if newPIN == web.pin {
+		newPIN = "654321"
+	}
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/agent/pin",
+		strings.NewReader(`{"oldPin":"`+web.pin+`","newPin":"`+newPIN+`"}`))
+	req.Header.Set("Authorization", "Bearer "+loginOut.Data.AccessToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("修改 PIN 应成功，实际 %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	raw, _ := readPIN(web.agent.cfg.WebPINFile)
+	if raw != newPIN {
+		t.Fatalf("PIN 文件未更新: %q", raw)
+	}
+}
+
+func readPIN(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	return strings.TrimSpace(string(b)), err
 }

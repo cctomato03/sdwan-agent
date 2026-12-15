@@ -35,3 +35,7 @@ tmp_*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# ================ 前端自动生成 ================
+# unplugin-auto-import / unplugin-vue-components 生成；CI 构建时由 vite 重新生成
+/web/src/types/import/
