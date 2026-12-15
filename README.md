@@ -30,7 +30,7 @@ configs/agent.yaml    节点配置样例
 
 ## 本地管理平台（基于 Web Basic 脚手架）
 
-前端以 [web-basic](../../web-basic)（Web Admin Pro）为基座：动态路由 + 后端菜单驱动 +
+前端以 Web Basic 脚手架（Web Admin Pro）为基座：动态路由 + 后端菜单驱动 +
 统一布局/主题/工作标签页；后端按脚手架约定提供认证、站点配置与菜单路由接口。
 与脚手架后台的区别：设备侧不依赖 MySQL/Redis，认证使用设备 PIN + JWT，菜单固定为设备页面。
 
