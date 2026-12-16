@@ -21,6 +21,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/cctomato03/sdwan-agent/internal/host"
 )
 
 //go:embed all:webdist
@@ -42,6 +44,7 @@ type WebServer struct {
 	// restart 供测试注入；默认 exec 自身。
 	restart func()
 	engine  *gin.Engine
+	local   *host.Manager
 }
 
 type failState struct {
@@ -65,6 +68,22 @@ func NewWebServer(a *Agent, listen string) (*WebServer, error) {
 	}
 	w.restart = w.restartSelf
 	w.secret = loadOrCreateJWTSecret(a.cfg.StateDir)
+	local, err := host.NewManager(a.cfg.StateDir, a.log)
+	if err != nil {
+		return nil, err
+	}
+	w.local = local
+	if a.logBuf != nil {
+		local.SetSystemLogSource(func(limit int) []host.SystemLog {
+			lines := a.logBuf.List(limit)
+			out := make([]host.SystemLog, 0, len(lines))
+			for _, line := range lines {
+				out = append(out, host.SystemLog{Time: line.Time, Level: line.Level, Message: line.Message, Attrs: line.Attrs})
+			}
+			return out
+		})
+	}
+	local.ApplyDNS()
 	w.engine = w.buildEngine()
 	return w, nil
 }
@@ -75,6 +94,9 @@ func (w *WebServer) Start(ctx context.Context) {
 		return
 	}
 	srv := &http.Server{Addr: w.listen, Handler: w.engine, ReadHeaderTimeout: 10 * time.Second}
+	if w.local != nil {
+		w.local.Start(ctx)
+	}
 	go func() {
 		<-ctx.Done()
 		sctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -93,6 +115,7 @@ func (w *WebServer) buildEngine() *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(w.accessLogMiddleware())
 
 	api := r.Group("/api/v1")
 	{
@@ -116,6 +139,8 @@ func (w *WebServer) buildEngine() *gin.Engine {
 			auth.GET("/agent/logs", w.handleLogs)
 			auth.GET("/agent/version", w.handleVersion)
 			auth.POST("/agent/pin", w.handleChangePIN)
+
+			w.registerHostRoutes(auth)
 
 			// 脚手架空布局会轮询通知中心；设备侧固定返回空数据。
 			auth.GET("/my/summary", w.handleEmptySummary)
@@ -206,6 +231,7 @@ func (w *WebServer) authRequired() gin.HandlerFunc {
 func (w *WebServer) handleLogin(c *gin.Context) {
 	ip := clientIP(c.Request)
 	if !w.allowAttempt(ip) {
+		w.recordLogin(ip, "", "blocked", "尝试次数过多")
 		fail(c, http.StatusTooManyRequests, "尝试次数过多，请 1 分钟后再试")
 		return
 	}
@@ -235,6 +261,7 @@ func (w *WebServer) handleLogin(c *gin.Context) {
 	w.mu.Unlock()
 	if subtle.ConstantTimeCompare([]byte(pin), []byte(current)) != 1 {
 		w.markFail(ip)
+		w.recordLogin(ip, "admin", "failed", "PIN 不正确")
 		unauthorized(c, "PIN 不正确")
 		return
 	}
@@ -244,6 +271,7 @@ func (w *WebServer) handleLogin(c *gin.Context) {
 		return
 	}
 	w.clearFail(ip)
+	w.recordLogin(ip, "admin", "success", "本地平台登录成功")
 	ok(c, gin.H{"accessToken": access, "refreshToken": refresh, "expiresIn": expires})
 }
 
@@ -267,7 +295,20 @@ func (w *WebServer) handleRefresh(c *gin.Context) {
 	ok(c, gin.H{"accessToken": access, "refreshToken": refresh, "expiresIn": expires})
 }
 
-func (w *WebServer) handleLogout(c *gin.Context) { ok(c, nil) }
+func (w *WebServer) handleLogout(c *gin.Context) {
+	w.recordLogin(clientIP(c.Request), "admin", "success", "退出登录")
+	ok(c, nil)
+}
+
+// recordLogin 写入登录日志。
+func (w *WebServer) recordLogin(ip, actor, result, message string) {
+	if w.local == nil {
+		return
+	}
+	ev := host.NewAuditEvent(host.AuditLogin)
+	ev.IP, ev.Actor, ev.Result, ev.Message = ip, actor, result, message
+	w.local.RecordAudit(ev)
+}
 
 func (w *WebServer) handleCaptcha(c *gin.Context) {
 	ok(c, gin.H{"enabled": false, "captchaId": "", "image": ""})
@@ -297,6 +338,38 @@ func (w *WebServer) handleRoutes(c *gin.Context) {
 			"component": "/agent/logs", "meta": gin.H{"title": "运行日志", "icon": "ri:file-list-3-line", "sort": 4}},
 		{"id": "5", "parentId": "0", "path": "/about", "name": "AgentAbout",
 			"component": "/agent/about", "meta": gin.H{"title": "关于", "icon": "ri:information-line", "sort": 5}},
+
+		{"id": "10", "parentId": "0", "path": "/host", "name": "AgentHost", "component": "/index/index",
+			"meta": gin.H{"title": "主机管理", "icon": "ri:server-line", "sort": 10}, "children": []gin.H{
+				{"id": "11", "parentId": "10", "path": "overview", "name": "AgentHostOverview",
+					"component": "/agent/host/overview", "meta": gin.H{"title": "系统概览", "icon": "ri:dashboard-3-line", "sort": 1}},
+				{"id": "12", "parentId": "10", "path": "hardware", "name": "AgentHostHardware",
+					"component": "/agent/host/hardware", "meta": gin.H{"title": "硬件状态", "icon": "ri:cpu-line", "sort": 2}},
+				{"id": "13", "parentId": "10", "path": "monitor", "name": "AgentHostMonitor",
+					"component": "/agent/host/monitor", "meta": gin.H{"title": "系统监控", "icon": "ri:line-chart-line", "sort": 3}},
+				{"id": "14", "parentId": "10", "path": "audit", "name": "AgentHostAudit",
+					"component": "/agent/host/audit", "meta": gin.H{"title": "日志审计", "icon": "ri:file-shield-2-line", "sort": 4}},
+			}},
+		{"id": "20", "parentId": "0", "path": "/network", "name": "AgentNetwork", "component": "/index/index",
+			"meta": gin.H{"title": "网络管理", "icon": "ri:router-line", "sort": 20}, "children": []gin.H{
+				{"id": "21", "parentId": "20", "path": "interfaces", "name": "AgentNetworkInterfaces",
+					"component": "/agent/network/interfaces", "meta": gin.H{"title": "接口配置", "icon": "ri:equalizer-2-line", "sort": 1}},
+				{"id": "22", "parentId": "20", "path": "routes", "name": "AgentNetworkRoutes",
+					"component": "/agent/network/routes", "meta": gin.H{"title": "静态路由", "icon": "ri:route-line", "sort": 2}},
+				{"id": "23", "parentId": "20", "path": "bridges", "name": "AgentNetworkBridges",
+					"component": "/agent/network/bridges", "meta": gin.H{"title": "桥接口配置", "icon": "ri:git-merge-line", "sort": 3}},
+			}},
+		{"id": "30", "parentId": "0", "path": "/settings", "name": "AgentSettings", "component": "/index/index",
+			"meta": gin.H{"title": "设备管理", "icon": "ri:settings-4-line", "sort": 30}, "children": []gin.H{
+				{"id": "31", "parentId": "30", "path": "system", "name": "AgentSettingsSystem",
+					"component": "/agent/settings/system", "meta": gin.H{"title": "本机设置", "icon": "ri:time-line", "sort": 1}},
+				{"id": "32", "parentId": "30", "path": "alerts", "name": "AgentSettingsAlerts",
+					"component": "/agent/settings/alerts", "meta": gin.H{"title": "运行告警", "icon": "ri:alarm-warning-line", "sort": 2}},
+				{"id": "33", "parentId": "30", "path": "tools", "name": "AgentSettingsTools",
+					"component": "/agent/settings/tools", "meta": gin.H{"title": "排查工具", "icon": "ri:terminal-box-line", "sort": 3}},
+				{"id": "34", "parentId": "30", "path": "status", "name": "AgentSettingsStatus",
+					"component": "/agent/settings/status", "meta": gin.H{"title": "网络状态", "icon": "ri:wifi-line", "sort": 4}},
+			}},
 	})
 }
 
@@ -483,5 +556,7 @@ func (w *WebServer) serveSPA(c *gin.Context) {
 		c.String(http.StatusNotFound, "index.html 不存在")
 		return
 	}
+	// index.html 不做缓存，设备升级后浏览器即可加载新的资源清单与页面。
+	c.Header("Cache-Control", "no-cache, no-store, must-revalidate")
 	c.Data(http.StatusOK, "text/html; charset=utf-8", index)
 }

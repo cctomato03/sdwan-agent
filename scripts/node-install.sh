@@ -70,6 +70,26 @@ check_os() {
   command -v systemctl >/dev/null || die "需要 systemd"
 }
 
+
+# 本地管理平台依赖：netplan 配置、路由/网桥、排查工具。
+# 已安装的包不重复安装；apt 不可用时仅提示，不阻断 Agent 安装。
+ensure_tools() {
+  local missing=""
+  for bin in netplan ip ping ss ifconfig tcpdump traceroute netstat; do
+    command -v "$bin" >/dev/null 2>&1 || missing="$missing $bin"
+  done
+  [ -z "$missing" ] && return 0
+  if command -v apt-get >/dev/null 2>&1; then
+    log "安装本地管理依赖：$missing"
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+      netplan.io iproute2 iputils-ping net-tools tcpdump traceroute >/dev/null 2>&1 || \
+      warn "部分依赖安装失败，请在设备上手动安装：$missing"
+  else
+    warn "缺少命令：$missing（当前系统无 apt-get，请手动安装）"
+  fi
+}
+
 need_tun() {
   mkdir -p /dev/net
   if [ ! -c /dev/net/tun ]; then
@@ -86,6 +106,7 @@ install_agent() {
   [ -x "$PKG_DIR/sdwan-agent" ] || die "安装包缺少 sdwan-agent：$PKG_DIR"
   [ -x "$PKG_DIR/nebula" ] || die "安装包缺少 nebula：$PKG_DIR"
   need_tun
+  ensure_tools
 
   log "安装二进制到 $INSTALL_DIR"
   install -d -m 0755 "$INSTALL_DIR" "$CONF_DIR"

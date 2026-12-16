@@ -129,27 +129,37 @@ func TestWebServerRoutesAndSiteConfig(t *testing.T) {
 	}
 
 	token, _ := login(t, web, web.pin)
+	type routeNode struct {
+		Path      string      `json:"path"`
+		Component string      `json:"component"`
+		Children  []routeNode `json:"children"`
+	}
 	var routes struct {
-		Data []struct {
-			Path      string `json:"path"`
-			Component string `json:"component"`
-		} `json:"data"`
+		Data []routeNode `json:"data"`
 	}
 	if code := getJSON(t, srv.URL+"/api/v1/auth/routes", token, &routes); code != http.StatusOK {
 		t.Fatalf("路由接口应 200，实际 %d", code)
 	}
 	seen := map[string]string{}
-	for _, r := range routes.Data {
-		seen[r.Path] = r.Component
+	var walk func([]routeNode)
+	walk = func(nodes []routeNode) {
+		for _, r := range nodes {
+			if r.Component != "" {
+				seen[r.Path] = r.Component
+			}
+			walk(r.Children)
+		}
 	}
-	for _, want := range []string{"/overview", "/connection", "/device", "/logs", "/about"} {
+	walk(routes.Data)
+	for _, want := range []string{"/overview", "/connection", "/device", "/logs", "/about",
+		"overview", "hardware", "monitor", "audit", "interfaces", "routes", "bridges", "system", "alerts", "tools", "status"} {
 		if seen[want] == "" {
 			t.Fatalf("缺少路由 %s，实际 %v", want, seen)
 		}
 	}
 	for path, comp := range seen {
-		if !strings.HasPrefix(comp, "/agent/") {
-			t.Fatalf("路由 %s 组件路径应为 /agent/*，实际 %s", path, comp)
+		if comp != "/index/index" && !strings.HasPrefix(comp, "/agent/") {
+			t.Fatalf("路由 %s 组件路径应为 /agent/* 或 /index/index，实际 %s", path, comp)
 		}
 	}
 
