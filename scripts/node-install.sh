@@ -208,10 +208,14 @@ ExecStart=${INSTALL_DIR}/sdwan-agent -c ${CONF_DIR}/agent.yaml${extra}
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
-AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+# 本地设备管理需要：网络配置(CAP_NET_ADMIN)、抓包(CAP_NET_RAW)、本地 Web(CAP_NET_BIND_SERVICE)、
+# 修改系统时间(CAP_SYS_TIME)、设置主机名(CAP_SYS_ADMIN)。
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_TIME CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_TIME CAP_SYS_ADMIN
 NoNewPrivileges=true
 ProtectSystem=full
+# 运行期允许本地管理平台写入以下系统配置路径（Netplan/DNS/主机名/时区/NTP）。
+ReadWritePaths=-/etc/netplan -/etc/sdwan -/etc/resolv.conf -/etc/hostname -/etc/timezone -/etc/localtime -/etc/systemd/timesyncd.conf
 StateDirectory=sdwan
 
 [Install]
