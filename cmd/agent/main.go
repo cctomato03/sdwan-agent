@@ -85,7 +85,10 @@ func run() error {
 		return err
 	}
 	if cfg.ControllerURL == "" {
-		return fmt.Errorf("未配置控制器地址（sdwan.agent.controller_url 或 sdwan.public_url）")
+		// 仓库预安装/首次上电场景：控制器地址与令牌由现场通过本地 Web 配置。
+		// 本地管理界面需要 Agent 进程保持运行，这里使用占位地址等待现场保存配置后重启。
+		logger.Warn("未配置控制器地址，先启动本地管理界面等待现场配置")
+		cfg.ControllerURL = "http://127.0.0.1:1"
 	}
 	if enrollToken == "" {
 		enrollToken = cfg.EnrollToken

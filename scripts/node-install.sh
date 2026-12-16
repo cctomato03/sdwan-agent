@@ -9,6 +9,7 @@
 #
 # 用法：
 #   sudo bash node-install.sh --controller https://sdwan.example.com --token 一次性入网令牌 [--sn SN] [--ip 公网IP]
+#   sudo bash node-install.sh --prepare     # 仓库预安装：装程序/依赖并生成设备标识与 PIN，不启动服务
 #   sudo bash node-install.sh --status      # 查看状态
 #   sudo bash node-install.sh --uninstall   # 卸载（保留数据目录，加 --purge 一并删除）
 #
@@ -30,6 +31,8 @@ SN=""
 PUBLIC_IP=""
 ACTION=install
 PURGE=0
+DEVICE_ID=""
+WEB_PIN=""
 
 log()  { printf '\033[32m[agent]\033[0m %s\n' "$*"; }
 warn() { printf '\033[33m[agent]\033[0m %s\n' "$*" >&2; }
@@ -43,6 +46,8 @@ while [ $# -gt 0 ]; do
     --token)      TOKEN="${2:-}"; shift ;;
     --sn)         SN="${2:-}"; shift ;;
     --ip|--public-ip) PUBLIC_IP="${2:-}"; shift ;;
+    --prepare)    ACTION=prepare ;;
+    --device-id)  DEVICE_ID="${2:-}"; shift ;;
     --status)     ACTION=status ;;
     --uninstall)  ACTION=uninstall ;;
     --purge)      PURGE=1 ;;
@@ -99,10 +104,8 @@ need_tun() {
   [ -c /dev/net/tun ] || die "/dev/net/tun 不可用：请确认内核已加载 tun 模块（modprobe tun）"
 }
 
-install_agent() {
-  local WEB_PIN=""
-  check_os
-  [ -n "$CONTROLLER" ] || die "缺少 --controller（控制器 Web 地址，如 https://sdwan.example.com）"
+# 安装程序、生成不可变设备标识与本地 PIN（install / prepare 共用）。
+prepare_files() {
   [ -x "$PKG_DIR/sdwan-agent" ] || die "安装包缺少 sdwan-agent：$PKG_DIR"
   [ -x "$PKG_DIR/nebula" ] || die "安装包缺少 nebula：$PKG_DIR"
   need_tun
@@ -116,13 +119,16 @@ install_agent() {
 
   # 不可变设备标识：首次安装生成，之后永不改变；库存/入网/本地 Web 三方对账都靠它。
   if [ ! -f /etc/sdwan/device-id ]; then
-    local did
-    did="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)"
+    local did="${DEVICE_ID:-}"
+    [ -n "$did" ] || did="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || openssl rand -hex 16)"
+    case "$did" in *$'\n'*|*' '*) die "设备标识不能包含空格或换行" ;; esac
     printf '%s\n' "$did" > /etc/sdwan/device-id
     chmod 444 /etc/sdwan/device-id
-    log "已生成设备唯一标识：$did"
+    DEVICE_ID="$did"
+    log "已写入设备唯一标识：$did"
   else
-    log "沿用已有设备标识：$(cat /etc/sdwan/device-id)"
+    DEVICE_ID="$(cat /etc/sdwan/device-id)"
+    log "沿用已有设备标识：$DEVICE_ID"
   fi
   # 本地管理界面 PIN：首次安装生成并打印，现场人员凭 PIN 访问 http://<设备IP>:8181
   if [ ! -f /etc/sdwan/web-pin ]; then
@@ -134,6 +140,49 @@ install_agent() {
   else
     WEB_PIN="$(cat /etc/sdwan/web-pin)"
   fi
+}
+
+prepare_agent() {
+  check_os
+  prepare_files
+  # 仓库阶段只落配置模板，控制器地址/令牌在出库现场填写。
+  if [ ! -f "$CONF_DIR/agent.yaml" ]; then
+    if [ -f "$PKG_DIR/configs/agent.yaml" ]; then
+      install -m 0600 "$PKG_DIR/configs/agent.yaml" "$CONF_DIR/agent.yaml"
+    else
+      cat > "$CONF_DIR/agent.yaml" <<'YAML'
+sdwan:
+  public_url: ""
+  data_dir: /var/lib/sdwan
+  nebula_bin: /opt/sdwan/nebula
+  agent:
+    controller_url: ""
+    enroll_token: ""
+    data_dir: /var/lib/sdwan
+    nebula_bin: /opt/sdwan/nebula
+    manage_nebula: true
+    heartbeat_interval: 5s
+    state_dir: /var/lib/sdwan/state
+    device_id_file: /etc/sdwan/device-id
+    setup_path: /etc/sdwan/setup.json
+    web_listen: 0.0.0.0:8181
+    web_pin_file: /etc/sdwan/web-pin
+YAML
+      chmod 600 "$CONF_DIR/agent.yaml"
+    fi
+  else
+    log "已存在 $CONF_DIR/agent.yaml，保留现有配置"
+  fi
+  log "仓库预安装完成（未注册、未启动服务）"
+  log "设备唯一标识：$DEVICE_ID"
+  log "本地 PIN：$WEB_PIN"
+  log "出库到现场后执行：sudo bash node-install.sh --controller <控制面地址>"
+}
+
+install_agent() {
+  check_os
+  [ -n "$CONTROLLER" ] || die "缺少 --controller（控制器 Web 地址，如 https://sdwan.example.com）"
+  prepare_files
 
   if [ -f "$CONF_DIR/agent.yaml" ] && [ -z "$TOKEN" ]; then
     log "已存在 $CONF_DIR/agent.yaml 且未提供 --token，保留现有配置"
@@ -271,6 +320,7 @@ uninstall_agent() {
 
 case "$ACTION" in
   install) install_agent ;;
+  prepare) prepare_agent ;;
   status) status_agent ;;
   uninstall) uninstall_agent ;;
 esac
