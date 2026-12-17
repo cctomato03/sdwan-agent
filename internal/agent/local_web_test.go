@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -230,5 +232,145 @@ func TestSystemSettings(t *testing.T) {
 	}
 	if code := doJSON(t, http.MethodPut, srv.URL+"/api/v1/agent/host/settings/env-placeholder", token, nil, nil); code != http.StatusNotFound {
 		t.Fatalf("未知接口应 404，实际 %d", code)
+	}
+}
+
+// TestRegistrationGate 未注册时只开放注册页接口，其余接口 403。
+func TestRegistrationGate(t *testing.T) {
+	web, _ := newUnregisteredWeb(t)
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+
+	var reg struct {
+		Code int `json:"code"`
+		Data struct {
+			Registered bool   `json:"registered"`
+			DeviceID   string `json:"deviceId"`
+			Hostname   string `json:"hostname"`
+		} `json:"data"`
+	}
+	if code := getJSON(t, srv.URL+"/api/v1/public/registration", "", &reg); code != http.StatusOK {
+		t.Fatalf("注册状态接口应 200，实际 %d", code)
+	}
+	if reg.Data.Registered || reg.Data.DeviceID == "" || reg.Data.Hostname == "" {
+		t.Fatalf("未注册时应返回注册状态与 device-id: %+v", reg.Data)
+	}
+	// 未注册时登录、业务接口都应被拒绝
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/auth/login", "",
+		map[string]any{"pin": testPIN}, nil); code != http.StatusForbidden {
+		t.Fatalf("未注册登录应 403，实际 %d", code)
+	}
+	if code := getJSON(t, srv.URL+"/api/v1/public/site-config", "", nil); code != http.StatusOK {
+		t.Fatalf("站点配置应始终可用，实际 %d", code)
+	}
+	if code := doJSON(t, http.MethodGet, srv.URL+"/api/v1/agent/status", "", nil, nil); code != http.StatusUnauthorized {
+		t.Fatalf("未登录访问应 401，实际 %d", code)
+	}
+
+	// 注册参数校验
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/public/registration", "",
+		map[string]any{"controllerUrl": "ftp://x", "enrollToken": "0123456789abcdef"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("非法控制器地址应 400，实际 %d", code)
+	}
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/public/registration", "",
+		map[string]any{"controllerUrl": "http://ctl:8090", "enrollToken": ""}, nil); code != http.StatusBadRequest {
+		t.Fatalf("空令牌应 400，实际 %d", code)
+	}
+
+	// 正常注册
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/public/registration", "",
+		map[string]any{"controllerUrl": "http://ctl:8090", "enrollToken": "0123456789abcdef0123456789abcdef"}, nil); code != http.StatusOK {
+		t.Fatalf("注册应 200，实际 %d", code)
+	}
+	if !web.isRegistered() {
+		t.Fatal("注册后状态应为已注册")
+	}
+	setup, err := LoadSetup(web.agent.cfg.SetupPath)
+	if err != nil || setup == nil || setup.ControllerURL != "http://ctl:8090" {
+		t.Fatalf("注册后应写入 setup.json: %+v %v", setup, err)
+	}
+	// 重复注册被拒绝
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/public/registration", "",
+		map[string]any{"controllerUrl": "http://ctl:8090", "enrollToken": "0123456789abcdef0123456789abcdef"}, nil); code != http.StatusConflict {
+		t.Fatalf("重复注册应 409，实际 %d", code)
+	}
+	// 注册后可正常登录
+	if _, code := login(t, web, testPIN); code != http.StatusOK {
+		t.Fatalf("注册后登录应 200，实际 %d", code)
+	}
+}
+
+// TestRollback 一键回滚：清除注册状态与凭据，回到未注册闸门。
+func TestRollback(t *testing.T) {
+	web, a := newTestWeb(t)
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+	token, _ := login(t, web, testPIN)
+
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/agent/rollback", token,
+		map[string]any{"password": testPIN, "confirm": "NO"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("确认串错误应 400，实际 %d", code)
+	}
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/agent/rollback", token,
+		map[string]any{"password": "Wrong#Pass9X", "confirm": "ROLLBACK"}, nil); code != http.StatusUnauthorized {
+		t.Fatalf("口令错误应 401，实际 %d", code)
+	}
+	if code := doJSON(t, http.MethodPost, srv.URL+"/api/v1/agent/rollback", token,
+		map[string]any{"password": testPIN, "confirm": "ROLLBACK"}, nil); code != http.StatusOK {
+		t.Fatalf("回滚应 200，实际 %d", code)
+	}
+	if web.isRegistered() {
+		t.Fatal("回滚后应为未注册")
+	}
+	if setup, _ := LoadSetup(a.cfg.SetupPath); setup != nil {
+		t.Fatalf("回滚后应清除 setup.json: %+v", setup)
+	}
+	if a.State().AgentToken != "" || a.State().NodeID != 0 {
+		t.Fatal("回滚后应清除入网凭据")
+	}
+	deviceID := a.deviceID
+	if deviceID == "" {
+		t.Fatal("回滚不应改变设备标识")
+	}
+	// 回滚后登录被拒绝
+	if _, code := login(t, web, testPIN); code != http.StatusForbidden {
+		t.Fatalf("回滚后登录应 403，实际 %d", code)
+	}
+}
+
+// TestStrongPasswordPolicy 强密码规则与自动生成。
+func TestStrongPasswordPolicy(t *testing.T) {
+	// 6 位数字、纯小写、纯大写、两类字符、过短、含空格都应被拒绝
+	bad := []string{"123456", "abcdefgh", "ABCDEFGH", "abcdefg1", "Ab1!", "Abcdefg1 "}
+	for _, p := range bad {
+		if err := ValidateStrongPassword(p); err == nil {
+			t.Fatalf("弱口令应被拒绝: %q", p)
+		}
+	}
+	for _, p := range []string{"Sdwan#2026Aa", "Abcdefg1", "P@ssw0rd123"} {
+		if err := ValidateStrongPassword(p); err != nil {
+			t.Fatalf("强口令应通过: %q (%v)", p, err)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		p, err := GenerateStrongPassword(16)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ValidateStrongPassword(p); err != nil {
+			t.Fatalf("生成口令不满足策略: %q (%v)", p, err)
+		}
+	}
+}
+
+// TestPINFileRejectsWeakExisting 已存在的弱口令文件应报错提示重新设置。
+func TestPINFileRejectsWeakExisting(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "web-pin")
+	if err := os.WriteFile(path, []byte("135791\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadOrCreatePIN(path); err == nil {
+		t.Fatal("6 位数字旧口令应被拒绝")
 	}
 }

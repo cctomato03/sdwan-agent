@@ -8,12 +8,39 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
+// testPIN 是测试使用的强密码（满足强密码策略）。
+const testPIN = "Sdwan#2026Aa"
+
 // newTestWeb 构造本地管理平台（不启动监听，直接打 httptest）。
+//
+// 默认已完成现场注册，便于验证注册后的功能；注册闸门用例使用 newUnregisteredWeb。
 func newTestWeb(t *testing.T) (*WebServer, *Agent) {
 	t.Helper()
+	web, a := newUnregisteredWeb(t)
+	now := time.Now()
+	if err := SaveRegistration(a.cfg.StateDir, &Registration{
+		Registered: true, ControllerURL: "http://127.0.0.1:1", RegisteredAt: &now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	web.reg = &Registration{Registered: true, ControllerURL: "http://127.0.0.1:1", RegisteredAt: &now}
+	a.statusMu.Lock()
+	a.status.Phase = "waiting"
+	a.status.Message = "等待管理员审批入网"
+	a.statusMu.Unlock()
+	return web, a
+}
+
+// newUnregisteredWeb 构造未完成现场注册的本地管理平台。
+func newUnregisteredWeb(t *testing.T) (*WebServer, *Agent) {
+	t.Helper()
 	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "web-pin"), []byte(testPIN+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := (Config{
 		ControllerURL: "http://127.0.0.1:1", DataDir: dir, SN: "SN-WEB",
 		StateDir:     dir,
@@ -27,10 +54,6 @@ func newTestWeb(t *testing.T) (*WebServer, *Agent) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.statusMu.Lock()
-	a.status.Phase = "waiting"
-	a.status.Message = "等待管理员审批入网"
-	a.statusMu.Unlock()
 	web, err := NewWebServer(a, "127.0.0.1:0")
 	if err != nil || web == nil {
 		t.Fatalf("创建本地 Web 失败: %v", err)
@@ -92,7 +115,7 @@ func TestWebServerLoginAndStatus(t *testing.T) {
 	if code := getJSON(t, srv.URL+"/api/v1/agent/status", "", nil); code != http.StatusUnauthorized {
 		t.Fatalf("未登录应 401，实际 %d", code)
 	}
-	if _, code := login(t, web, "000000x"); code != http.StatusUnauthorized {
+	if _, code := login(t, web, "Wrong#Pass9X"); code != http.StatusUnauthorized {
 		t.Fatalf("错误 PIN 应 401，实际 %d", code)
 	}
 	token, _ := login(t, web, web.pin)
@@ -235,9 +258,10 @@ func TestWebServerRefreshAndPin(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	newPIN := "123456"
+	// 强密码策略：≥8 位且至少三类字符
+	newPIN := "NewPass#2026"
 	if newPIN == web.pin {
-		newPIN = "654321"
+		newPIN = "OtherPass#77"
 	}
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/agent/pin",
 		strings.NewReader(`{"oldPin":"`+web.pin+`","newPin":"`+newPIN+`"}`))

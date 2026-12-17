@@ -110,7 +110,35 @@ export function changeAgentPin(oldPin: string, newPin: string) {
   return request.post<null>({
     url: '/api/v1/agent/pin',
     data: { oldPin, newPin },
-    successMessage: 'PIN 已修改',
+    successMessage: '管理口令已修改',
     showSuccessMessage: true
+  })
+}
+
+/** 现场注册状态（未注册时只显示注册页） */
+export interface RegistrationState {
+  registered: boolean
+  deviceId: string
+  hostname: string
+  controllerUrl?: string
+  registeredAt?: string | null
+  tokenHint?: string
+}
+
+export function fetchRegistration() {
+  return request.get<RegistrationState>({ url: '/api/v1/public/registration' })
+}
+
+export function submitRegistration(controllerUrl: string, enrollToken: string) {
+  return request.post<{ message: string; registered: boolean }>({
+    url: '/api/v1/public/registration',
+    data: { controllerUrl, enrollToken }
+  })
+}
+
+export function rollbackRegistration(password: string) {
+  return request.post<{ message: string; registered: boolean }>({
+    url: '/api/v1/agent/rollback',
+    data: { password, confirm: 'ROLLBACK' }
   })
 }

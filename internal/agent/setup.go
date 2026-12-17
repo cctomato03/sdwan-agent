@@ -69,3 +69,16 @@ func SaveSetup(path string, s *Setup) error {
 	}
 	return os.Rename(name, path)
 }
+
+// ClearSetup 删除本地连接配置（回滚到未注册时使用）；不存在时返回 nil。
+func ClearSetup(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	err := os.Remove(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}

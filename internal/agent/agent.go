@@ -993,3 +993,75 @@ func truncateUTF8(s string, max int) string {
 	}
 	return cut
 }
+
+// ResetEnrollment 清除入网凭据并停止所有数据面实例（回滚到未注册状态）。
+//
+// 清理内容：Agent 长期令牌、节点 ID、已应用配置版本、管理通道 mTLS 地址/CA、
+// 以及按虚拟网络存储的证书目录。设备标识（device-id）保持不变，重装/回滚均不变。
+func (a *Agent) ResetEnrollment() error {
+	a.stopAll()
+	if a.mgr != nil {
+		// 删除每个网络实例目录（含证书/私钥），保留状态目录本身
+		for _, dir := range a.instanceDirs() {
+			if err := os.RemoveAll(dir); err != nil {
+				a.log.Warn("删除实例目录失败", "dir", dir, "error", err)
+			}
+		}
+	}
+	a.applied = make(map[uint64]nebula.InstanceSpec)
+	a.noConfig = make(map[uint64]int64)
+	a.statusMu.Lock()
+	a.status = AgentStatus{
+		Phase: "unregistered", Message: "设备未注册", Enrollment: "not_enrolled",
+		DeviceID: a.deviceID, Networks: []NetworkStatus{},
+	}
+	a.statusMu.Unlock()
+
+	st := &State{SN: a.state.SN, AppliedVersions: map[string]int64{}}
+	if err := SaveState(a.cfg.StateDir, st); err != nil {
+		return err
+	}
+	a.state = st
+	a.client.SetToken("")
+	a.cfg.EnrollToken = ""
+	return nil
+}
+
+// instanceDirs 返回数据目录下各虚拟网络实例目录。
+func (a *Agent) instanceDirs() []string {
+	if a.cfg.DataDir == "" {
+		return nil
+	}
+	var out []string
+	root := a.cfg.DataDir
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	for _, tenant := range entries {
+		if !tenant.IsDir() {
+			continue
+		}
+		tenantPath := filepath.Join(root, tenant.Name())
+		nodes, err := os.ReadDir(tenantPath)
+		if err != nil {
+			continue
+		}
+		for _, node := range nodes {
+			if !node.IsDir() {
+				continue
+			}
+			nodePath := filepath.Join(tenantPath, node.Name())
+			nets, err := os.ReadDir(nodePath)
+			if err != nil {
+				continue
+			}
+			for _, n := range nets {
+				if n.IsDir() {
+					out = append(out, filepath.Join(nodePath, n.Name()))
+				}
+			}
+		}
+	}
+	return out
+}

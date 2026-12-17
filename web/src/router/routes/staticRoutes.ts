@@ -19,6 +19,12 @@ export const staticRoutes: AppRouteRecordRaw[] = [
   //   meta: { title: 'menus.dashboard.title' }
   // },
   {
+    path: '/auth/register-device',
+    name: 'AgentRegister',
+    component: () => import('@views/agent/register/index.vue'),
+    meta: { title: '设备注册', isHideTab: true, isFullPage: true }
+  },
+  {
     path: '/auth/login',
     name: 'Login',
     component: () => import('@views/auth/login/index.vue'),

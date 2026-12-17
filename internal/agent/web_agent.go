@@ -134,15 +134,15 @@ func (w *WebServer) handleChangePIN(c *gin.Context) {
 		return
 	}
 	newPIN := strings.TrimSpace(req.NewPIN)
-	if len(newPIN) != 6 || !isDigits(newPIN) {
-		fail(c, http.StatusBadRequest, "新 PIN 必须是 6 位数字")
+	if err := ValidateStrongPassword(newPIN); err != nil {
+		fail(c, http.StatusBadRequest, err.Error())
 		return
 	}
 	w.mu.Lock()
 	current := w.pin
 	w.mu.Unlock()
-	if strings.TrimSpace(req.OldPIN) != current {
-		unauthorized(c, "原 PIN 不正确")
+	if !equalSecret(strings.TrimSpace(req.OldPIN), current) {
+		unauthorized(c, "原口令不正确")
 		return
 	}
 	if err := writePINFile(w.agent.cfg.WebPINFile, newPIN); err != nil {
@@ -152,17 +152,8 @@ func (w *WebServer) handleChangePIN(c *gin.Context) {
 	w.mu.Lock()
 	w.pin = newPIN
 	w.mu.Unlock()
-	w.log.Info("设备本地 PIN 已修改")
-	ok(c, gin.H{"message": "PIN 已修改"})
-}
-
-func isDigits(s string) bool {
-	for _, c := range s {
-		if c < '0' || c > '9' {
-			return false
-		}
-	}
-	return true
+	w.log.Info("设备本地管理口令已修改")
+	ok(c, gin.H{"message": "管理口令已修改"})
 }
 
 // --- 系统信息（Linux 优先，非 Linux 回退为占位） ---

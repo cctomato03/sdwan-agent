@@ -49,6 +49,7 @@ import { loadingService } from '@/utils/ui'
 import { useCommon } from '@/hooks/core/useCommon'
 import { useWorktabStore } from '@/store/modules/worktab'
 import { fetchGetUserInfo } from '@/api/auth'
+import { fetchRegistration } from '@/api/agent'
 import { ApiStatus } from '@/utils/http/status'
 import { isHttpError } from '@/utils/http/error'
 import { RouteRegistry, MenuProcessor, IframeRouteManager, RoutePermissionValidator } from '../core'
@@ -57,6 +58,36 @@ import { siteConfig } from '@/utils/site'
 
 // 首页兜底路径：菜单里取不到任何可用路径时使用（保证登录后一定离开登录页）
 const FALLBACK_HOME_PATH = '/dashboard'
+
+// 现场注册状态缓存：未注册设备只能停留在注册页（后端同样会拒绝其他接口）。
+let deviceRegistered: boolean | null = null
+let deviceRegisteredAt = 0
+const REGISTRATION_TTL = 5000
+
+/**
+ * 读取设备注册状态（带 5 秒缓存，避免每次导航都请求）。
+ */
+async function checkDeviceRegistered(force = false): Promise<boolean> {
+  const now = Date.now()
+  if (!force && deviceRegistered !== null && now - deviceRegisteredAt < REGISTRATION_TTL) {
+    return deviceRegistered
+  }
+  try {
+    const reg = await fetchRegistration()
+    deviceRegistered = reg?.registered === true
+  } catch {
+    // 读取失败时按未注册处理，避免未注册设备绕过闸门
+    deviceRegistered = false
+  }
+  deviceRegisteredAt = now
+  return deviceRegistered
+}
+
+/** 注册状态变化后调用（注册成功/回滚后），使缓存立即失效。 */
+export function resetDeviceRegistrationCache(): void {
+  deviceRegistered = null
+  deviceRegisteredAt = 0
+}
 
 // 路由注册器实例
 let routeRegistry: RouteRegistry | null = null
@@ -154,6 +185,31 @@ async function handleRouteGuard(
   // 启动进度条
   if (settingStore.showNprogress) {
     NProgress.start()
+  }
+
+  // 0. 现场注册闸门：未注册设备只能访问注册页
+  const registered = await checkDeviceRegistered()
+  if (!registered) {
+    if (to.name !== 'AgentRegister') {
+      closeLoading()
+      NProgress.done()
+      next({ name: 'AgentRegister', replace: true })
+      return
+    }
+    NProgress.done()
+    next()
+    return
+  }
+  // 已注册却停在注册页：转到登录页（已登录则回首页）
+  if (to.name === 'AgentRegister') {
+    closeLoading()
+    NProgress.done()
+    if (userStore.isLogin) {
+      next({ path: '/', replace: true })
+    } else {
+      next({ name: 'Login', replace: true })
+    }
+    return
   }
 
   // 1. 检查登录状态

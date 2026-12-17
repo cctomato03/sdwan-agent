@@ -45,6 +45,8 @@ type WebServer struct {
 	restart func()
 	engine  *gin.Engine
 	local   *host.Manager
+	// reg 是现场注册状态（未注册时只能访问注册页接口）。
+	reg *Registration
 }
 
 type failState struct {
@@ -68,6 +70,11 @@ func NewWebServer(a *Agent, listen string) (*WebServer, error) {
 	}
 	w.restart = w.restartSelf
 	w.secret = loadOrCreateJWTSecret(a.cfg.StateDir)
+	reg, err := LoadRegistration(a.cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	w.reg = reg
 	local, err := host.NewManager(a.cfg.StateDir, a.log)
 	if err != nil {
 		return nil, err
@@ -123,11 +130,13 @@ func (w *WebServer) buildEngine() *gin.Engine {
 		api.POST("/auth/login", w.handleLogin)
 		api.POST("/auth/refresh", w.handleRefresh)
 		api.POST("/auth/logout", w.handleLogout)
+		api.GET("/public/registration", w.handlePublicRegistration)
+		api.POST("/public/registration", w.handlePublicRegister)
 		api.GET("/public/site-config", w.handleSiteConfig)
 		api.GET("/public/password-policy", w.handlePasswordPolicy)
 		api.GET("/system/configs/public", w.handlePublicConfig)
 
-		auth := api.Group("", w.authRequired())
+		auth := api.Group("", w.authRequired(), w.registrationRequired())
 		{
 			auth.GET("/auth/userinfo", w.handleUserInfo)
 			auth.GET("/auth/routes", w.handleRoutes)
@@ -229,6 +238,10 @@ func (w *WebServer) authRequired() gin.HandlerFunc {
 }
 
 func (w *WebServer) handleLogin(c *gin.Context) {
+	if !w.isRegistered() {
+		fail(c, http.StatusForbidden, "设备尚未完成注册，请先在注册页填写控制器地址与入网令牌")
+		return
+	}
 	ip := clientIP(c.Request)
 	if !w.allowAttempt(ip) {
 		w.recordLogin(ip, "", "blocked", "尝试次数过多")
@@ -379,15 +392,16 @@ func (w *WebServer) handleSiteConfig(c *gin.Context) {
 	ok(c, gin.H{
 		"siteName": "SD-WAN 设备助手", "siteLogo": "", "loginBg": "",
 		"loginDesc":       "设备本地管理平台",
-		"loginSubTitle":   "输入设备 PIN 查看设备状态、配置控制面连接与本地运行信息",
+		"loginSubTitle":   "输入设备管理口令登录；首次上电请先完成设备注册",
 		"registerEnabled": false,
 	})
 }
 
 func (w *WebServer) handlePasswordPolicy(c *gin.Context) {
 	ok(c, gin.H{
-		"minLength": 6, "requireUpper": false, "requireLower": false, "requireDigit": false,
-		"description": "设备 PIN 为 6 位数字",
+		"minLength": 8, "requireUpper": true, "requireLower": true, "requireDigit": true,
+		"requireSpecial": true, "minKinds": 3,
+		"description": "设备管理口令至少 8 位，需包含大写、小写、数字、特殊字符中的至少三类",
 	})
 }
 
@@ -476,26 +490,75 @@ func randomToken(n int) string {
 	return hex.EncodeToString(buf)
 }
 
+// loadOrCreatePIN 读取本地平台登录口令；不存在时生成强密码并落盘。
+//
+// 口令规则见 ValidateStrongPassword：≥8 位且至少包含三类字符。
+// 安装脚本可通过 --pin 指定初始口令（同样受强密码规则约束）。
 func loadOrCreatePIN(path string) (string, error) {
 	raw, err := os.ReadFile(path)
 	if err == nil {
 		pin := strings.TrimSpace(string(raw))
-		if len(pin) >= 4 {
-			return pin, nil
+		if err := ValidateStrongPassword(pin); err != nil {
+			return "", fmt.Errorf("口令文件 %s 不满足强密码策略（%v）；请用安装脚本或管理界面重新设置", path, err)
 		}
-		return "", fmt.Errorf("PIN 文件 %s 内容非法", path)
+		return pin, nil
 	}
 	if !os.IsNotExist(err) {
-		return "", fmt.Errorf("读取 PIN 失败: %w", err)
+		return "", fmt.Errorf("读取口令失败: %w", err)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	pin := fmt.Sprintf("%06d", time.Now().UnixNano()%1000000)
+	pin, err := GenerateStrongPassword(16)
+	if err != nil {
+		return "", err
+	}
 	if err := os.WriteFile(path, []byte(pin+"\n"), 0o600); err != nil {
-		return "", fmt.Errorf("写入 PIN 失败: %w", err)
+		return "", fmt.Errorf("写入口令失败: %w", err)
 	}
 	return pin, nil
+}
+
+// GenerateStrongPassword 生成满足强密码规则的口令（含大小写、数字、特殊字符）。
+func GenerateStrongPassword(n int) (string, error) {
+	if n < 8 {
+		n = 8
+	}
+	const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
+	const lower = "abcdefghijkmnopqrstuvwxyz"
+	const digit = "23456789"
+	const special = "@#$%&*+-=?"
+	all := upper + lower + digit + special
+	buf := make([]byte, n)
+	// 先保证四类字符各至少一个
+	picks := []string{upper, lower, digit, special}
+	for i, set := range picks {
+		buf[i] = set[randIndex(len(set))]
+	}
+	for i := len(picks); i < n; i++ {
+		buf[i] = all[randIndex(len(all))]
+	}
+	// 打乱
+	for i := len(buf) - 1; i > 0; i-- {
+		j := randIndex(i + 1)
+		buf[i], buf[j] = buf[j], buf[i]
+	}
+	return string(buf), nil
+}
+
+func randIndex(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		return int(time.Now().UnixNano()) % n
+	}
+	v := int(b[0])<<24 | int(b[1])<<16 | int(b[2])<<8 | int(b[3])
+	if v < 0 {
+		v = -v
+	}
+	return v % n
 }
 
 func writePINFile(file, pin string) error {

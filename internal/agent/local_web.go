@@ -54,6 +54,8 @@ func (w *WebServer) auditOp(action, detail, result string) {
 
 // registerHostRoutes 注册主机管理、网络管理与设备管理接口。
 func (w *WebServer) registerHostRoutes(auth *gin.RouterGroup) {
+	auth.POST("/agent/rollback", w.handleRollback)
+
 	auth.GET("/agent/host/overview", w.handleHostOverview)
 	auth.GET("/agent/host/hardware", w.handleHostHardware)
 	auth.GET("/agent/host/monitor/config", w.handleMonitorConfigGet)
