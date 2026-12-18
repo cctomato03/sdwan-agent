@@ -1,6 +1,6 @@
 <!-- 运行告警：阈值配置与告警记录 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">运行告警</h3>
@@ -9,7 +9,7 @@
       <ElButton :loading="loading" @click="loadRecords">刷新</ElButton>
     </div>
 
-    <ElCard shadow="never" class="mb-4">
+    <ElCard shadow="never" class="mb-4 alert-card">
       <template #header><span class="font-medium">告警阈值</span></template>
       <ElTable :data="ruleRows" border size="small">
         <ElTableColumn prop="label" label="告警类型" width="140" />
@@ -18,14 +18,17 @@
             <ElSwitch v-model="cfg[row.key as AlertType].enabled" />
           </template>
         </ElTableColumn>
-        <ElTableColumn label="阈值">
+        <ElTableColumn label="阈值" width="230">
           <template #default="{ row }">
-            <ElInputNumber
-              v-model="cfg[row.key as AlertType].threshold"
-              :min="1"
-              :max="row.key === 'network' ? 1000000 : 100"
-            />
-            <span class="ml-2 text-sm text-gray-500">{{ row.unit }}</span>
+            <div class="threshold-cell">
+              <ElInputNumber
+                v-model="cfg[row.key as AlertType].threshold"
+                :min="1"
+                :max="row.key === 'network' ? 1000000 : 100"
+                class="threshold-input"
+              />
+              <span class="threshold-unit">{{ row.unit }}</span>
+            </div>
           </template>
         </ElTableColumn>
         <ElTableColumn prop="desc" label="说明" min-width="220" />
@@ -36,7 +39,7 @@
       </div>
     </ElCard>
 
-    <ElCard shadow="never">
+    <ElCard shadow="never" class="alert-card">
       <template #header>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="font-medium">告警记录</span>
@@ -163,3 +166,28 @@
     loadRecords()
   })
 </script>
+<style scoped lang="scss">
+  // 阈值表与记录表都按内容自然撑开，避免被卡片高度裁切
+  .alert-card :deep(.el-card__body) {
+    overflow: visible;
+  }
+  .alert-card :deep(.el-table) {
+    width: 100%;
+  }
+  // 阈值输入框与单位同一行，避免单位换行导致行高不一致
+  .threshold-cell {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .threshold-input {
+    flex: 0 0 140px;
+    width: 140px;
+  }
+  .threshold-unit {
+    flex: 0 0 auto;
+    font-size: 13px;
+    color: var(--art-gray-500);
+    white-space: nowrap;
+  }
+</style>

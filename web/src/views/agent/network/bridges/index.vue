@@ -1,6 +1,6 @@
 <!-- 桥接口配置：展示系统网桥，通过 netplan 新增/修改/删除 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">桥接口配置</h3>

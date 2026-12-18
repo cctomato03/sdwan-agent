@@ -1,6 +1,6 @@
 <!-- 系统监控：采集参数与监控历史图表 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">系统监控</h3>
@@ -11,7 +11,7 @@
 
     <ElCard shadow="never" class="mb-4">
       <template #header><span class="font-medium">采集参数</span></template>
-      <ElForm :model="cfg" label-width="110px" class="monitor-form">
+      <ElForm :model="cfg" label-width="96px" class="monitor-form">
         <ElFormItem label="开启监控">
           <ElSwitch v-model="cfg.enabled" active-text="开启" inactive-text="关闭" />
         </ElFormItem>
@@ -57,13 +57,22 @@
         </div>
       </template>
 
-      <LineChart :series="cpuSeries" y-label="%" :height="220" :y-min="0" />
-      <ElDivider />
-      <LineChart :series="memSeries" y-label="%" :height="220" :y-min="0" />
-      <ElDivider />
-      <LineChart :series="diskSeries" y-label="KB/s" :height="220" :y-min="0" />
-      <ElDivider />
-      <LineChart :series="netSeries" y-label="KB/s" :height="220" :y-min="0" />
+      <div class="chart-block">
+        <div class="chart-title">CPU 占用</div>
+        <LineChart :series="cpuSeries" y-label="%" :height="220" :y-min="0" />
+      </div>
+      <div class="chart-block">
+        <div class="chart-title">内存占用</div>
+        <LineChart :series="memSeries" y-label="%" :height="220" :y-min="0" />
+      </div>
+      <div class="chart-block">
+        <div class="chart-title">磁盘 IO（读 + 写）</div>
+        <LineChart :series="diskSeries" y-label="KB/s" :height="220" :y-min="0" />
+      </div>
+      <div class="chart-block">
+        <div class="chart-title">网络 IO（上行 / 下行）</div>
+        <LineChart :series="netSeries" y-label="KB/s" :height="220" :y-min="0" />
+      </div>
       <div class="mt-2 text-xs text-gray-400">共 {{ points.length }} 个采集点</div>
     </ElCard>
   </div>
@@ -154,8 +163,23 @@
 
 <style scoped lang="scss">
   .monitor-form {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: 4px 24px;
+    align-items: start;
+  }
+  // 每张图独立区块：保证在小屏/长内容时随页面整体滚动，不被卡片裁切
+  .chart-block {
+    padding-top: 8px;
+
+    & + .chart-block {
+      margin-top: 12px;
+      border-top: 1px solid var(--art-gray-200);
+    }
+  }
+  .chart-title {
+    margin-bottom: 4px;
+    font-size: 13px;
+    color: var(--art-gray-600);
   }
 </style>

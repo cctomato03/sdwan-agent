@@ -1,6 +1,6 @@
 <!-- 日志审计：访问/操作/登录/系统/流量日志 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">日志审计</h3>

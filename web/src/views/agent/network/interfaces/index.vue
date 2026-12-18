@@ -1,6 +1,6 @@
 <!-- 接口配置：物理网卡信息与 netplan 可视化配置 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">接口配置</h3>

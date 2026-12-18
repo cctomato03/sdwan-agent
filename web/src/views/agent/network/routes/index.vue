@@ -1,6 +1,6 @@
 <!-- 静态路由：展示系统路由表，新增/修改/删除实时生效并持久化 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">静态路由</h3>

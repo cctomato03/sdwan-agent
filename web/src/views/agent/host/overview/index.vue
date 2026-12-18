@@ -1,17 +1,11 @@
 <!-- 系统概览：系统信息、硬件占用、实时网络流量 -->
 <template>
-  <div class="art-full-height">
-    <div class="mb-3 flex items-center justify-between">
-      <div>
-        <h3 class="text-lg font-semibold">系统概览</h3>
-        <p class="mt-1 text-sm text-gray-500">
-          系统信息与硬件实时占用（每 3 秒刷新，网速单位 KB/s）
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
-        <ElSwitch v-model="autoRefresh" active-text="自动刷新" />
-        <ElButton :loading="loading" @click="load">刷新</ElButton>
-      </div>
+  <div class="art-page-scroll">
+    <div class="mb-3">
+      <h3 class="text-lg font-semibold">系统概览</h3>
+      <p class="mt-1 text-sm text-gray-500">
+        系统信息与硬件实时占用（每 10 秒自动刷新，网速单位 KB/s）
+      </p>
     </div>
 
     <ElRow :gutter="16">
@@ -79,8 +73,6 @@
   defineOptions({ name: 'AgentHostOverview' })
 
   const overview = ref<HostOverview | null>(null)
-  const loading = ref(false)
-  const autoRefresh = ref(true)
   const history = ref<HostSample[]>([])
 
   const info = computed(() => overview.value?.info)
@@ -110,23 +102,16 @@
   ])
 
   const load = async () => {
-    loading.value = true
     try {
       const data = await fetchHostOverview()
       overview.value = data
       history.value = data.history || []
-    } finally {
-      loading.value = false
+    } catch {
+      // 页面定时刷新失败时静默重试，不弹窗打扰现场人员
     }
   }
 
   let timer: ReturnType<typeof setInterval> | null = null
-  const startTimer = () => {
-    stopTimer()
-    timer = setInterval(() => {
-      if (autoRefresh.value) load()
-    }, 3000)
-  }
   const stopTimer = () => {
     if (timer) clearInterval(timer)
     timer = null
@@ -134,7 +119,7 @@
 
   onMounted(() => {
     load()
-    startTimer()
+    timer = setInterval(load, 10000)
   })
   onBeforeUnmount(stopTimer)
 </script>

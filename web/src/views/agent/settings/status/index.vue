@@ -1,6 +1,6 @@
 <!-- 网络状态：直接展示 ifconfig 命令原始输出 -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">网络状态</h3>

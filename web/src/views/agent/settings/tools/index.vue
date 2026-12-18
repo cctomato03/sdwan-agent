@@ -1,6 +1,6 @@
 <!-- 排查工具：ping / traceroute / tcpdump / netstat -->
 <template>
-  <div class="art-full-height">
+  <div class="art-page-scroll">
     <div class="mb-3 flex items-center justify-between">
       <div>
         <h3 class="text-lg font-semibold">排查工具</h3>

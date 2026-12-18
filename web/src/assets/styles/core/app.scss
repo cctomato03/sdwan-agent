@@ -200,6 +200,27 @@
   }
 }
 
+// 可滚动页面容器：内容超出视口时整页纵向滚动。
+//
+// 设备本地平台的部分页面（系统概览、硬件状态、系统监控、日志审计、本机设置、
+// 运行告警、排查工具、网络状态、网络/接口类页面）内容高度不固定，若沿用
+// .art-full-height 的固定高度会被裁切且无法滚动，因此统一使用该类：
+// 最小高度撑满剩余视口，超出部分自然滚动。
+.art-page-scroll {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: var(--art-full-height);
+  padding-bottom: 8px;
+
+  // 让内部卡片按内容自然撑开，不被 flex 压缩
+  > .el-card,
+  > .el-row > .el-col > .el-card,
+  > .el-form {
+    flex: 0 0 auto;
+  }
+}
+
 // 徽章样式
 .art-badge {
   position: absolute;
