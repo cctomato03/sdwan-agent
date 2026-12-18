@@ -221,8 +221,17 @@ export function saveAlertConfig(data: AlertConfig) {
   })
 }
 
-export function fetchAlertRecords(params: { type?: string; start?: string; end?: string; limit?: number }) {
-  return request.get<{ list: AlertRecord[] }>({ url: '/api/v1/agent/host/alerts/records', params })
+export function fetchAlertRecords(params: {
+  type?: string
+  start?: string
+  end?: string
+  page?: number
+  pageSize?: number
+}) {
+  return request.get<{ list: AlertRecord[]; total: number; page: number; pageSize: number }>({
+    url: '/api/v1/agent/host/alerts/records',
+    params
+  })
 }
 
 /* ------------------------------ 排查工具 ------------------------------ */

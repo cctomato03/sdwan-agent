@@ -6,7 +6,7 @@
         <h3 class="text-lg font-semibold">运行告警</h3>
         <p class="mt-1 text-sm text-gray-500">配置 CPU、内存、磁盘、网络告警阈值，超过阈值自动记录告警</p>
       </div>
-      <ElButton :loading="loading" @click="loadRecords">刷新</ElButton>
+      <ElButton :loading="recordsLoading" @click="() => loadRecords()">刷新</ElButton>
     </div>
 
     <ElCard shadow="never" class="mb-4 alert-card">
@@ -44,7 +44,7 @@
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="font-medium">告警记录</span>
           <div class="flex flex-wrap items-center gap-2">
-            <ElSelect v-model="filterType" clearable placeholder="告警类型" size="small" style="width: 130px" @change="loadRecords">
+            <ElSelect v-model="filterType" clearable placeholder="告警类型" size="small" style="width: 130px">
               <ElOption label="CPU" value="cpu" />
               <ElOption label="内存" value="memory" />
               <ElOption label="磁盘" value="disk" />
@@ -57,9 +57,8 @@
               start-placeholder="开始时间"
               end-placeholder="结束时间"
               size="small"
-              @change="loadRecords"
             />
-            <ElButton size="small" type="primary" @click="loadRecords">查询</ElButton>
+            <ElButton size="small" type="primary" @click="search">查询</ElButton>
             <ElButton size="small" @click="resetFilter">重置</ElButton>
           </div>
         </div>
@@ -81,6 +80,19 @@
           <template #default="{ row }">{{ fmt(row.threshold, 2) }}</template>
         </ElTableColumn>
       </ElTable>
+      <div class="mt-3 flex justify-end">
+        <ElPagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :total="total"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next, jumper"
+          background
+          small
+          @current-change="() => loadRecords()"
+          @size-change="() => loadRecords(1)"
+        />
+      </div>
     </ElCard>
   </div>
 </template>
@@ -107,6 +119,9 @@
   const saving = ref(false)
   const recordsLoading = ref(false)
   const records = ref<AlertRecord[]>([])
+  const total = ref(0)
+  const page = ref(1)
+  const pageSize = ref(20)
   const filterType = ref('')
   const range = ref<[Date, Date] | null>(null)
 
@@ -142,22 +157,37 @@
     }
   }
 
-  const loadRecords = async () => {
+  // 查询告警记录；toPage 指定页码（不传则用当前页）
+  const loadRecords = async (toPage?: number) => {
+    if (toPage) page.value = toPage
     recordsLoading.value = true
     try {
       const res = await fetchAlertRecords({
         type: filterType.value || undefined,
+        page: page.value,
+        pageSize: pageSize.value,
         ...toDateParams(range.value)
       })
       records.value = res.list || []
+      total.value = res.total || 0
+      // 页码越界（例如删除/筛选后条数变少）时回退到最后一页
+      const maxPage = Math.max(1, Math.ceil(total.value / pageSize.value))
+      if (page.value > maxPage) {
+        page.value = maxPage
+        return loadRecords()
+      }
     } finally {
       recordsLoading.value = false
     }
   }
 
+  // 筛选条件变化：重置到第 1 页
+  const search = () => loadRecords(1)
+
   const resetFilter = () => {
     filterType.value = ''
     range.value = null
+    page.value = 1
     loadRecords()
   }
 

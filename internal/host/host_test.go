@@ -169,9 +169,9 @@ func TestAuditAndAlerts(t *testing.T) {
 	s := Sample{Time: time.Now(), CPUPercent: 80, MemPercent: 10, DiskPercent: 10}
 	m.evaluateAlerts(s, cfg)
 	m.evaluateAlerts(s, cfg) // 同一次越限只记一条
-	recs := m.AlertRecords("cpu", "", "", 10)
-	if len(recs) != 1 || recs[0].Type != "cpu" {
-		t.Fatalf("告警记录应为 1 条: %+v", recs)
+	recs, total := m.AlertRecords("cpu", "", "", 1, 10)
+	if total != 1 || len(recs) != 1 || recs[0].Type != "cpu" {
+		t.Fatalf("告警记录应为 1 条: %+v total=%d", recs, total)
 	}
 
 	mon := MonitorConfig{Enabled: true, RetentionDays: 3, IntervalMinutes: 1}
@@ -201,5 +201,56 @@ func TestToolArgsValidation(t *testing.T) {
 	cmd, err := buildToolCommand("ping", []string{"10.0.0.1"})
 	if err != nil || cmd[0] != "ping" || cmd[len(cmd)-1] != "10.0.0.1" {
 		t.Fatalf("ping 参数构造错误: %v %v", cmd, err)
+	}
+}
+
+// TestAlertRecordsPaging 告警记录分页：总条数正确、分页切片不重叠、越界返回空页。
+func TestAlertRecordsPaging(t *testing.T) {
+	m, err := NewManager(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for i := 0; i < 25; i++ {
+		_ = m.store.Append("alerts", AlertRecord{
+			ID: newID(), Time: now.Add(-time.Duration(i) * time.Minute),
+			Type: "cpu", Level: "warning", Value: float64(i), Threshold: 90,
+			Message: "test",
+		})
+	}
+	page1, total := m.AlertRecords("", "", "", 1, 10)
+	if total != 25 || len(page1) != 10 {
+		t.Fatalf("第 1 页应有 10 条、总数 25: got len=%d total=%d", len(page1), total)
+	}
+	page2, _ := m.AlertRecords("", "", "", 2, 10)
+	page3, _ := m.AlertRecords("", "", "", 3, 10)
+	if len(page2) != 10 || len(page3) != 5 {
+		t.Fatalf("第 2/3 页条数不对: %d %d", len(page2), len(page3))
+	}
+	// 倒序且不重叠
+	if page1[9].Time.Before(page2[0].Time) {
+		t.Fatal("分页应按时间倒序连续")
+	}
+	seen := map[string]bool{}
+	for _, r := range append(append(page1, page2...), page3...) {
+		if seen[r.ID] {
+			t.Fatalf("分页出现重复记录: %s", r.ID)
+		}
+		seen[r.ID] = true
+	}
+	if len(seen) != 25 {
+		t.Fatalf("三页应覆盖全部 25 条，实际 %d", len(seen))
+	}
+	// 越界页返回空
+	if empty, tot := m.AlertRecords("", "", "", 9, 10); len(empty) != 0 || tot != 25 {
+		t.Fatalf("越界页应为空且总数不变: %d %d", len(empty), tot)
+	}
+	// 类型筛选与分页组合
+	cpuPage, cpuTotal := m.AlertRecords("cpu", "", "", 1, 5)
+	if cpuTotal != 25 || len(cpuPage) != 5 {
+		t.Fatalf("按类型筛选后分页异常: %d %d", len(cpuPage), cpuTotal)
+	}
+	if net, netTotal := m.AlertRecords("network", "", "", 1, 5); len(net) != 0 || netTotal != 0 {
+		t.Fatalf("未匹配类型应返回空: %d %d", len(net), netTotal)
 	}
 }

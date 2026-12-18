@@ -241,8 +241,16 @@ func (w *WebServer) handleAlertConfigSet(c *gin.Context) {
 }
 
 func (w *WebServer) handleAlertRecords(c *gin.Context) {
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	ok(c, gin.H{"list": w.local.AlertRecords(c.Query("type"), c.Query("start"), c.Query("end"), limit)})
+	page, _ := strconv.Atoi(c.Query("page"))
+	pageSize, _ := strconv.Atoi(c.Query("pageSize"))
+	rows, total := w.local.AlertRecords(c.Query("type"), c.Query("start"), c.Query("end"), page, pageSize)
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 {
+		pageSize = 20
+	}
+	ok(c, gin.H{"list": rows, "total": total, "page": page, "pageSize": pageSize})
 }
 
 func (w *WebServer) handleToolRun(c *gin.Context) {

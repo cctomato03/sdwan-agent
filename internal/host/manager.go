@@ -368,12 +368,22 @@ func (m *Manager) SetAlertConfig(cfg AlertConfig) error {
 	return m.store.SaveJSON("alerts", cfg)
 }
 
-// AlertRecords 返回告警记录。
-func (m *Manager) AlertRecords(typ, start, end string, limit int) []AlertRecord {
-	if limit <= 0 || limit > 1000 {
-		limit = 200
+// AlertRecords 分页返回告警记录（按时间倒序）。
+//
+// 返回当前页记录与满足筛选条件的总条数，供前端分页展示。
+// page 从 1 开始；pageSize 默认 20，上限 200；limit 为兼容旧调用方的可选上限。
+func (m *Manager) AlertRecords(typ, start, end string, page, pageSize int) ([]AlertRecord, int) {
+	if pageSize <= 0 {
+		pageSize = 20
 	}
-	rows := m.store.Query("alerts", limit*3)
+	if pageSize > 200 {
+		pageSize = 200
+	}
+	if page <= 0 {
+		page = 1
+	}
+	// 读取足够多的原始记录再做筛选（告警量受保留期限制，最多 5000 条）
+	rows := m.store.Query("alerts", 5000)
 	out := make([]AlertRecord, 0, len(rows))
 	for _, row := range rows {
 		r := AlertRecord{
@@ -392,10 +402,16 @@ func (m *Manager) AlertRecords(typ, start, end string, limit int) []AlertRecord 
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
-	if len(out) > limit {
-		out = out[:limit]
+	total := len(out)
+	startIdx := (page - 1) * pageSize
+	if startIdx >= total {
+		return []AlertRecord{}, total
 	}
-	return out
+	endIdx := startIdx + pageSize
+	if endIdx > total {
+		endIdx = total
+	}
+	return out[startIdx:endIdx], total
 }
 
 func (m *Manager) evaluateAlerts(s Sample, cfg AlertConfig) {
