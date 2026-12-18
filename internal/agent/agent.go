@@ -241,9 +241,15 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil {
 		return nil, err
 	}
-	deviceID, err := LoadOrCreateDeviceID(norm.DeviceIDFile)
+	// 设备标识按平台身份实时解析（物理机读固件、容器用平台序列号），
+	// 不依赖操作系统镜像内的文件，见 ResolveDeviceID。
+	deviceResolved, err := ResolveDeviceID(norm.DeviceIDFile, norm.DataDir)
 	if err != nil {
 		return nil, err
+	}
+	deviceID := deviceResolved.ID
+	if norm.DeviceIDFile != "" {
+		_ = writeFileAtomic(norm.DeviceIDFile, []byte(deviceID+"\n"), 0o444)
 	}
 	if state.AgentToken != "" {
 		client.SetToken(state.AgentToken)
@@ -319,6 +325,18 @@ func (a *Agent) applySetup(s *Setup) error {
 	}
 	a.log.Info("已应用本地设备配置", "controller", s.ControllerURL)
 	return nil
+}
+
+// DeviceIDInfo 实时解析设备标识与来源（每次调用都重新读取当前硬件）。
+//
+// 本地平台与公开接口都通过它获取 device-id，避免依赖可能被镜像克隆带走的缓存文件。
+func (a *Agent) DeviceIDInfo() DeviceIDInfo {
+	info, err := ResolveDeviceID(a.cfg.DeviceIDFile, a.cfg.DataDir)
+	if err != nil || info.ID == "" {
+		// 解析失败时回退到启动期结果，保证界面仍可用。
+		return DeviceIDInfo{ID: a.deviceID, Source: SourceCached}
+	}
+	return info
 }
 
 // State 返回当前状态副本（供诊断/测试，不暴露内部可变引用）。

@@ -25,141 +25,179 @@ func SetHardwareIDRoot(root string) {
 	hardwareIDRoot = root
 }
 
-// device-id 旁边记录派生时的硬件指纹，用于识别“系统镜像被克隆到另一台设备”。
+// deviceIDLockSuffix 仅用于「人工指定标识」的显式锁定文件（仓储预分配）。
+//
+// 设备标识默认完全由平台身份实时派生（见 ResolveDeviceID），不依赖持久化文件；
+// 只有安装脚本用 --device-id 做仓储预分配时才写入 .locked 覆盖文件。
+const deviceIDLockSuffix = ".locked"
+
+// virtualSerialFile 是虚拟化环境（容器 / 无 SMBIOS 的虚拟机）的「虚拟机器序列号」。
+//
+// 物理设备的标识来自固件（DMI），与操作系统镜像无关；容器与部分虚拟机不暴露
+// 独立固件标识（读到的是宿主机 DMI），因此退化为由平台在首次启动时生成一个
+// 虚拟序列号，存放在数据目录（不属于操作系统镜像，故镜像克隆/刷机不会复制）。
+const virtualSerialFile = "machine-serial"
+
+// DeviceIDSource 设备标识取值来源。
 const (
-	deviceIDSourceSuffix = ".source"
-	deviceIDLockSuffix   = ".locked"
-	// deviceIDFingerprintTag 指纹算法版本，调整派生规则时递增。
-	deviceIDFingerprintTag = "sdwan-hwid-v1"
+	SourceHardware = "hardware" // 物理机：固件 DMI/磁盘序列号派生
+	SourcePlatform = "platform" // 虚拟化环境：平台虚拟序列号派生
+	SourceLocked   = "locked"   // 人工指定（仓储预分配）
+	SourceCached   = "cached"   // 解析失败时回退到启动期结果
 )
 
-// LoadOrCreateDeviceID 读取不可变设备标识；不存在或与当前硬件不符时按核心硬件派生。
-//
-// 标识来源（保证重装操作系统后不变）：BIOS/DMI 产品 UUID → 主板序列号 →
-// 系统盘序列号 → /etc/machine-id（兜底，重装会变）。只要核心硬件不变，
-// 派生结果就一致；仅更换主板或系统盘才会得到新标识。
-//
-// 批量克隆场景：出厂系统镜像里会带着镜像制作机的 device-id。这里额外记录
-// 派生时的硬件指纹（device-id.source），启动时若指纹与当前硬件不符，说明该
-// 标识来自另一台设备，会按当前硬件重新派生并覆盖，避免整批设备共用同一标识。
-//
-// 显式指定：存在 device-id.locked 时视为「人工指定」，永不因硬件指纹不符而覆盖
-// （安装脚本 --device-id 或仓储预分配时使用）。
-func LoadOrCreateDeviceID(path string) (string, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "", fmt.Errorf("设备标识文件路径不能为空")
-	}
-	lockPath := path + deviceIDLockSuffix
-	sourcePath := path + deviceIDSourceSuffix
-	fingerprint := HardwareFingerprint()
+// DeviceIDInfo 是设备标识解析结果（供本地平台与公开接口展示）。
+type DeviceIDInfo struct {
+	// ID 最终设备唯一标识。
+	ID string `json:"id"`
+	// Source 取值来源：hardware | platform | locked | cached。
+	Source string `json:"source"`
+	// Hardware 参与派生的硬件信息摘要（已脱敏）。
+	Hardware []string `json:"hardware,omitempty"`
+}
 
-	raw, readErr := os.ReadFile(path)
-	if readErr == nil {
-		id := strings.TrimSpace(string(raw))
-		if !DeviceIDPattern.MatchString(id) {
-			return "", fmt.Errorf("设备标识文件 %s 内容非法（需 8-64 位字母数字/短横线）", path)
+// IsVirtualized 判断当前是否运行在无法提供独立固件标识的虚拟化环境中。
+//
+// 容器内读取 /sys/class/dmi/id/product_uuid 得到的是宿主机（或虚拟机宿主）的值，
+// 同一宿主上的多个容器完全一致，不能用于区分设备，因此这类环境改用平台序列号。
+func IsVirtualized() bool {
+	// 常见容器标记
+	for _, p := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(filepath.Join(hardwareIDRoot, strings.TrimPrefix(p, "/"))); err == nil {
+			return true
 		}
-		locked := fileExists(lockPath)
-		if locked {
-			return id, nil
-		}
-		stored := strings.TrimSpace(readFileString(sourcePath))
-		switch {
-		case stored == "":
-			// 老版本/未记录指纹：补记当前硬件指纹，保留原标识（不追溯更换）。
-			if err := writeFileAtomic(sourcePath, []byte(fingerprint+"\n"), 0o444); err != nil {
-				return id, nil
+	}
+	// cgroup v1: /proc/1/cgroup 含 docker/kubepods/lxc；v2 需看 mountinfo
+	if raw, err := os.ReadFile(filepath.Join(hardwareIDRoot, "proc/1/cgroup")); err == nil {
+		for _, key := range []string{"docker", "kubepods", "lxc", "containerd", "podman"} {
+			if strings.Contains(string(raw), key) {
+				return true
 			}
-			return id, nil
-		case stored == fingerprint:
-			return id, nil
-		default:
-			// 指纹不一致：系统镜像被克隆到另一台设备，按当前硬件重新派生。
-			newID := DeriveDeviceID()
-			if err := saveDeviceID(path, newID, fingerprint); err != nil {
-				return "", err
-			}
-			return newID, nil
 		}
 	}
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return "", fmt.Errorf("读取设备标识失败: %w", readErr)
+	// 环境变量标记（Kubernetes 常用）
+	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" || os.Getenv("container") != "" {
+		return true
 	}
-
-	id := DeriveDeviceID()
-	if err := saveDeviceID(path, id, fingerprint); err != nil {
-		return "", err
-	}
-	return id, nil
+	return false
 }
 
-// saveDeviceID 原子写入设备标识与硬件指纹（标识文件 0444，指纹 0444）。
-func saveDeviceID(path, id, fingerprint string) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("创建设备标识目录失败: %w", err)
-	}
-	if err := writeFileAtomic(path, []byte(id+"\n"), 0o444); err != nil {
-		return fmt.Errorf("写入设备标识失败: %w", err)
-	}
-	if err := writeFileAtomic(path+deviceIDSourceSuffix, []byte(fingerprint+"\n"), 0o444); err != nil {
-		return fmt.Errorf("写入设备指纹失败: %w", err)
-	}
-	return nil
-}
-
-// writeFileAtomic 以临时文件 + rename 的方式原子写入。
-func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	cleanup := func() {
-		_ = tmp.Close()
-		_ = os.Remove(name)
-	}
-	if _, err := tmp.Write(data); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		cleanup()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return os.Rename(name, path)
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-// HardwareFingerprint 返回当前核心硬件的指纹（与设备标识派生同源）。
+// ResolveDeviceID 解析设备唯一标识与来源。
 //
-// 无可用硬件信息时返回空串：此时无法判断镜像是否被克隆，保留原标识。
-func HardwareFingerprint() string {
+// 优先级：
+//  1. 人工指定：<deviceIDFile>.locked 存在时以其内容为准（仓储预分配）；
+//  2. 物理机：按固件信息实时派生（DMI 产品 UUID → 主板/整机序列号 → 系统盘序列号）；
+//  3. 虚拟化环境（容器/无独立 SMBIOS 的虚拟机）：使用平台虚拟序列号
+//     （首次启动生成并落在数据目录，随后稳定）。
+//
+// 标识每次调用都重新解析，不缓存、不依赖镜像内的文件，因此：
+//   - 同一台设备重装/刷机后标识不变；
+//   - 用同一系统镜像刷到不同设备时，各设备标识各不相同；
+//   - 更换主板（物理机）才会得到新标识，符合「核心硬件变化」语义。
+func ResolveDeviceID(deviceIDFile, dataDir string) (DeviceIDInfo, error) {
+	deviceIDFile = strings.TrimSpace(deviceIDFile)
+	if deviceIDFile != "" {
+		lockPath := deviceIDFile + deviceIDLockSuffix
+		if raw, err := os.ReadFile(lockPath); err == nil {
+			id := strings.TrimSpace(string(raw))
+			if !DeviceIDPattern.MatchString(id) {
+				return DeviceIDInfo{}, fmt.Errorf("指定设备标识 %s 内容非法（需 8-64 位字母数字/短横线）", lockPath)
+			}
+			return DeviceIDInfo{ID: id, Source: SourceLocked}, nil
+		} else if !os.IsNotExist(err) {
+			return DeviceIDInfo{}, fmt.Errorf("读取指定设备标识失败: %w", err)
+		}
+	}
+
+	if IsVirtualized() {
+		serial, err := ensureVirtualSerial(dataDir)
+		if err != nil {
+			return DeviceIDInfo{}, err
+		}
+		parts := []string{"machine:" + serial}
+		return DeviceIDInfo{
+			ID:       deriveFromParts(parts),
+			Source:   SourcePlatform,
+			Hardware: redactHardware(parts),
+		}, nil
+	}
+
 	parts := hardwareIdentity()
 	if len(parts) == 0 {
-		return ""
+		// 物理机但读不到任何固件信息（极少数精简环境）：退化为平台序列号，
+		// 避免同一镜像刷机后标识相同。
+		serial, err := ensureVirtualSerial(dataDir)
+		if err != nil {
+			return DeviceIDInfo{}, err
+		}
+		parts = []string{"machine:" + serial}
+		return DeviceIDInfo{
+			ID:       deriveFromParts(parts),
+			Source:   SourcePlatform,
+			Hardware: redactHardware(parts),
+		}, nil
 	}
-	sum := sha256.Sum256([]byte(deviceIDFingerprintTag + "|" + strings.Join(parts, "|")))
-	return hex.EncodeToString(sum[:16])
+	return DeviceIDInfo{ID: deriveFromParts(parts), Source: SourceHardware, Hardware: redactHardware(parts)}, nil
 }
 
-// DeriveDeviceID 按核心硬件派生设备标识（UUID v4 形式，便于人工识别与复制）。
+// ensureVirtualSerial 读取/生成平台虚拟序列号（仅虚拟化环境使用）。
 //
-// 派生是确定性的：同一硬件重复调用得到同一标识；不同硬件得到不同标识。
+// 存放于状态目录（默认 <data_dir>/state，随设备保留），不属于操作系统镜像，
+// 因此刷机/克隆镜像不会带走它；同一台设备重启、容器重建后保持一致。
+// 依次尝试 状态目录 → 数据目录，均不存在时在状态目录生成 128 bit 随机串。
+func ensureVirtualSerial(dataDir string) (string, error) {
+	dataDir = strings.TrimSpace(dataDir)
+	if dataDir == "" {
+		return "", fmt.Errorf("数据目录为空，无法生成平台序列号")
+	}
+	candidates := []string{
+		filepath.Join(dataDir, "state", virtualSerialFile),
+		filepath.Join(dataDir, virtualSerialFile),
+	}
+	for _, path := range candidates {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			if s := strings.TrimSpace(string(raw)); s != "" {
+				return s, nil
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return "", fmt.Errorf("读取平台序列号失败: %w", err)
+		}
+	}
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("生成平台序列号失败: %w", err)
+	}
+	serial := "virt-" + hex.EncodeToString(buf)
+	// 优先写入状态目录（随设备持久化）
+	for _, path := range candidates {
+		if err := writeFileAtomic(path, []byte(serial+"\n"), 0o444); err == nil {
+			return serial, nil
+		}
+	}
+	return "", fmt.Errorf("写入平台序列号失败")
+}
+
+// DeriveDeviceID 按当前平台身份派生设备标识（测试与工具使用）。
 func DeriveDeviceID() string {
+	if IsVirtualized() {
+		serial, err := ensureVirtualSerial(os.TempDir())
+		if err != nil {
+			return randomDeviceID()
+		}
+		return deriveFromParts([]string{"machine:" + serial})
+	}
 	parts := hardwareIdentity()
 	if len(parts) == 0 {
-		// 极端兜底：随机生成（无法保证重装不变，仅避免无法启动）。
+		return randomDeviceID()
+	}
+	return deriveFromParts(parts)
+}
+
+func deriveFromParts(parts []string) string {
+	if len(parts) == 0 {
 		return randomDeviceID()
 	}
 	sum := sha256.Sum256([]byte("sdwan-device-id-v1|" + strings.Join(parts, "|")))
@@ -167,46 +205,62 @@ func DeriveDeviceID() string {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
-// hardwareIdentity 返回参与设备标识派生的硬件信息（按优先级去重）。
+// hardwareIdentity 返回物理机的固件/磁盘标识（按优先级）。
+//
+// 仅在非虚拟化环境使用：这些值由固件与磁盘提供，与操作系统镜像无关。
 func hardwareIdentity() []string {
 	var parts []string
 	add := func(tag, value string) {
-		value = normalizeHardwareValue(value)
-		if value == "" {
-			return
+		if v := normalizeHardwareValue(value); v != "" {
+			parts = append(parts, tag+":"+v)
 		}
-		parts = append(parts, tag+":"+value)
 	}
-
-	dmiUUID := readSysValue("class/dmi/id/product_uuid")
-	boardSerial := readSysValue("class/dmi/id/board_serial")
-	productSerial := readSysValue("class/dmi/id/product_serial")
-	diskSerial := readDiskSerial()
-	machineID := readSysValue("etc/machine-id")
-
-	// 主板/DMI 标识优先级最高：重装系统不变，且唯一对应一台设备。
-	add("dmi", dmiUUID)
+	add("dmi", readSysValue("class/dmi/id/product_uuid"))
 	if len(parts) == 0 {
-		add("board", boardSerial)
+		add("board", readSysValue("class/dmi/id/board_serial"))
 	}
 	if len(parts) == 0 {
-		add("product", productSerial)
-	}
-	// 系统盘序列号作为补充：更换主板后仍能保持部分辨识度。
-	add("disk", diskSerial)
-	// machine-id 在重装系统后会变化，只在没有任何硬件标识时兜底。
-	if len(parts) == 0 {
-		add("machine", machineID)
+		add("product", readSysValue("class/dmi/id/product_serial"))
 	}
 	if len(parts) == 0 {
-		if hostname, err := os.Hostname(); err == nil {
-			add("host", hostname)
-		}
+		add("chassis", readSysValue("class/dmi/id/chassis_serial"))
+	}
+	// 系统盘序列号：换主板后仍能保持辨识度（与上面的固件值组合参与派生）。
+	if disk := readDiskSerial(); disk != "" {
+		add("disk", disk)
 	}
 	return parts
 }
 
-// normalizeHardwareValue 过滤占位/无效的硬件字段。
+// HardwareFingerprint 返回当前平台身份指纹（排障用）。
+func HardwareFingerprint() string {
+	info, err := ResolveDeviceID("", "")
+	if err != nil || info.ID == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte("sdwan-hwid-v1|" + info.ID))
+	return hex.EncodeToString(sum[:16])
+}
+
+// redactHardware 轻度脱敏：仅保留类型与首尾各 2 位。
+func redactHardware(parts []string) []string {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		i := strings.Index(p, ":")
+		if i < 0 {
+			out = append(out, p)
+			continue
+		}
+		tag, val := p[:i], p[i+1:]
+		if len(val) <= 6 {
+			out = append(out, tag+":****")
+		} else {
+			out = append(out, tag+":"+val[:2]+"****"+val[len(val)-2:])
+		}
+	}
+	return out
+}
+
 func normalizeHardwareValue(v string) string {
 	v = strings.TrimSpace(v)
 	v = strings.Trim(v, "\x00")
@@ -219,7 +273,6 @@ func normalizeHardwareValue(v string) string {
 		"default string", "system serial number", "invalid", "0", "unknown":
 		return ""
 	}
-	// 全 0/全 F 的占位 UUID
 	if strings.Trim(v, "0") == "" || strings.Trim(strings.ToLower(v), "f") == "" {
 		return ""
 	}
@@ -259,7 +312,6 @@ func readDiskSerial() string {
 			}
 		}
 	}
-	// /dev/disk/by-id 中的 ata-*/scsi-*/nvme-* 名称包含序列号
 	byID := filepath.Join(hardwareIDRoot, "dev/disk/by-id")
 	entries, err = os.ReadDir(byID)
 	if err != nil {
@@ -288,6 +340,36 @@ func readFileString(path string) string {
 		return ""
 	}
 	return string(raw)
+}
+
+// writeFileAtomic 以临时文件 + rename 的方式原子写入。
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 func randomDeviceID() string {

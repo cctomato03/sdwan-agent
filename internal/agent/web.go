@@ -130,6 +130,7 @@ func (w *WebServer) buildEngine() *gin.Engine {
 		api.POST("/auth/login", w.handleLogin)
 		api.POST("/auth/refresh", w.handleRefresh)
 		api.POST("/auth/logout", w.handleLogout)
+		api.GET("/public/device-id", w.handlePublicDeviceID)
 		api.GET("/public/registration", w.handlePublicRegistration)
 		api.POST("/public/registration", w.handlePublicRegister)
 		api.GET("/public/site-config", w.handleSiteConfig)

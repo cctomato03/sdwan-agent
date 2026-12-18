@@ -28,10 +28,14 @@ func (w *WebServer) registrationView() gin.H {
 	}
 	w.mu.Unlock()
 	hostname, _ := os.Hostname()
+	// 设备标识实时按当前硬件解析（不读缓存文件），保证每台设备读到自己的标识。
+	info := w.agent.DeviceIDInfo()
 	out := gin.H{
-		"registered": reg.Registered,
-		"deviceId":   w.agent.deviceID,
-		"hostname":   hostname,
+		"registered":     reg.Registered,
+		"deviceId":       info.ID,
+		"deviceIdSource": info.Source,
+		"hardware":       info.Hardware,
+		"hostname":       hostname,
 	}
 	if reg.Registered {
 		out["controllerUrl"] = reg.ControllerURL
@@ -41,6 +45,21 @@ func (w *WebServer) registrationView() gin.H {
 		}
 	}
 	return out
+}
+
+// handlePublicDeviceID 返回设备标识（无需登录）。
+//
+// 用于仓储入库/现场登记：直接读取硬件派生结果，不依赖任何落盘文件，
+// 因此同一台设备刷机、重装或还原镜像后始终返回该设备自身的唯一标识。
+func (w *WebServer) handlePublicDeviceID(c *gin.Context) {
+	info := w.agent.DeviceIDInfo()
+	hostname, _ := os.Hostname()
+	ok(c, gin.H{
+		"deviceId":       info.ID,
+		"deviceIdSource": info.Source,
+		"hardware":       info.Hardware,
+		"hostname":       hostname,
+	})
 }
 
 // handlePublicRegistration 返回注册状态（未注册时用于注册页展示 device-id）。
