@@ -15,7 +15,7 @@
           <template #header><span class="font-medium">设备身份</span></template>
           <ElDescriptions :column="1" border>
             <ElDescriptionsItem label="设备唯一标识">
-              <span class="break-all font-mono">{{ status?.deviceId || '-' }}</span>
+              <span ref="deviceIdRef" class="break-all font-mono">{{ status?.deviceId || '-' }}</span>
               <ElButton link type="primary" class="ml-2" @click="copyDeviceId">复制</ElButton>
             </ElDescriptionsItem>
             <ElDescriptionsItem label="序列号">{{ status?.sn || '-' }}</ElDescriptionsItem>
@@ -99,10 +99,12 @@
 <script setup lang="ts">
   import { ElMessage } from 'element-plus'
   import { fetchAgentStatus, type AgentStatus, type AgentAuthorization } from '@/api/agent'
+  import { copyText, selectElementText } from '@/utils/clipboard'
 
   defineOptions({ name: 'AgentOverview' })
 
   const status = ref<AgentStatus | null>(null)
+  const deviceIdRef = ref<HTMLElement | null>(null)
   const loading = ref(false)
   let timer: ReturnType<typeof setInterval> | undefined
 
@@ -161,14 +163,16 @@
 
   const formatTime = (v?: string | null) => (v ? new Date(v).toLocaleString() : '-')
 
+  // 设备本地平台多为 HTTP + IP 访问（非安全上下文），使用兼容实现
   const copyDeviceId = async () => {
     if (!status.value?.deviceId) return
-    try {
-      await navigator.clipboard.writeText(status.value.deviceId)
+    const ok = await copyText(status.value.deviceId)
+    if (ok) {
       ElMessage.success('已复制设备标识')
-    } catch {
-      ElMessage.warning('复制失败，请手动选择复制')
+      return
     }
+    selectElementText(deviceIdRef.value)
+    ElMessage.warning('浏览器已禁用自动复制：设备标识已选中，请按 Ctrl+C（Mac 为 ⌘+C）复制')
   }
 
   const load = async () => {

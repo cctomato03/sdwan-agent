@@ -24,7 +24,7 @@
       <div class="device-id-box mb-5">
         <div class="text-xs text-gray-500">设备唯一标识（device-id）</div>
         <div class="mt-1 flex items-center gap-2">
-          <span class="device-id">{{ reg?.deviceId || '-' }}</span>
+          <span ref="deviceIdRef" class="device-id">{{ reg?.deviceId || '-' }}</span>
           <ElButton size="small" link type="primary" @click="copyDeviceId">复制</ElButton>
         </div>
         <div class="mt-2 text-xs text-gray-400">
@@ -75,6 +75,7 @@
   import { fetchRegistration, submitRegistration, type RegistrationState } from '@/api/agent'
   import { HttpError } from '@/utils/http/error'
   import { resetDeviceRegistrationCache } from '@/router/guards/beforeEach'
+  import { copyText, selectElementText } from '@/utils/clipboard'
 
   defineOptions({ name: 'AgentRegister' })
 
@@ -98,14 +99,20 @@
     }
   }
 
+  // 设备本地平台多为 HTTP + IP 访问（非安全上下文），使用兼容实现
+  const deviceIdRef = ref<HTMLElement | null>(null)
+
+  // 设备本地平台多为 HTTP + IP 访问（非安全上下文），先尝试兼容复制；
+  // 浏览器完全禁用剪贴板时自动选中文本，提示用户按 Ctrl+C / ⌘+C。
   const copyDeviceId = async () => {
     if (!reg.value?.deviceId) return
-    try {
-      await navigator.clipboard.writeText(reg.value.deviceId)
+    const ok = await copyText(reg.value.deviceId)
+    if (ok) {
       ElMessage.success('设备标识已复制')
-    } catch {
-      ElMessage.warning('复制失败，请手动选择复制')
+      return
     }
+    selectElementText(deviceIdRef.value)
+    ElMessage.warning('浏览器已禁用自动复制：设备标识已选中，请按 Ctrl+C（Mac 为 ⌘+C）复制')
   }
 
   const submit = async () => {
