@@ -55,6 +55,14 @@ func (a *Agent) Status() AgentStatus {
 	return st
 }
 
+// IsEnrolled reports whether the agent has a control-plane-issued node identity.
+// This lets the local UI recognize nodes provisioned through YAML or a bootstrap
+// script even when the local registration wizard was never used.
+func (a *Agent) IsEnrolled() bool {
+	st := a.Status()
+	return st.NodeID != 0 && st.Enrollment == "claimed"
+}
+
 // updateStatusAfterCycle 心跳成功后刷新节点状态、地址、授权与网络列表。
 func (a *Agent) updateStatusAfterCycle(hb *heartbeatResult, reportIP string) {
 	a.statusMu.Lock()

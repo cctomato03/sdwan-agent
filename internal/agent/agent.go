@@ -265,10 +265,23 @@ func New(cfg Config) (*Agent, error) {
 		client:   client,
 		state:    state,
 		deviceID: deviceID,
+		status: AgentStatus{
+			Phase:      "starting",
+			Message:    "设备尚未入网",
+			Enrollment: "not_enrolled",
+			DeviceID:   deviceID,
+			Networks:   []NetworkStatus{},
+		},
 		applied:  make(map[uint64]nebula.InstanceSpec),
 		noConfig: make(map[uint64]int64),
 		firstRun: true,
 		sleep:    sleepCtx,
+	}
+	if state.NodeID != 0 && state.AgentToken != "" {
+		a.status.Phase = "waiting"
+		a.status.Message = "已完成入网，等待控制器连接"
+		a.status.Enrollment = "claimed"
+		a.status.NodeID = state.NodeID
 	}
 	// 设备本地管理界面保存的控制器/令牌优先于 yaml（出库现场配置）。
 	if setup, err := LoadSetup(norm.SetupPath); err != nil {
@@ -379,9 +392,16 @@ func (a *Agent) Run(ctx context.Context) error {
 
 	a.statusMu.Lock()
 	a.status.Phase = "starting"
+	a.status.Message = "Agent 正在启动"
 	a.status.Enrollment = "not_enrolled"
+	a.status.NodeID = 0
 	a.status.DeviceID = a.deviceID
 	a.status.Networks = []NetworkStatus{}
+	if a.state.NodeID != 0 && a.state.AgentToken != "" {
+		a.status.Message = "已完成入网，正在连接控制器"
+		a.status.Enrollment = "claimed"
+		a.status.NodeID = a.state.NodeID
+	}
 	a.statusMu.Unlock()
 	if err := a.ensureToken(ctx); err != nil {
 		a.setStatus("error", err.Error())
@@ -538,7 +558,12 @@ func (a *Agent) ensureToken(ctx context.Context) error {
 					}
 				}
 			}
-			a.setEnrollmentStatus("enrolling", "已领取凭据，正在建立隧道", "claimed")
+			a.statusMu.Lock()
+			a.status.Phase = "enrolling"
+			a.status.Message = "已领取凭据，正在建立隧道"
+			a.status.Enrollment = "claimed"
+			a.status.NodeID = res.NodeID
+			a.statusMu.Unlock()
 			a.log.Info("入网成功", "tenantId", res.TenantID, "nodeId", res.NodeID,
 				"sn", a.state.SN, "token", RedactToken(res.AgentToken))
 			return nil

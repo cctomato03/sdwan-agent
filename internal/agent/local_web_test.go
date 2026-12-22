@@ -300,6 +300,53 @@ func TestRegistrationGate(t *testing.T) {
 	}
 }
 
+// TestPersistedEnrollmentUnlocksLocalUI verifies that YAML/bootstrap-enrolled
+// agents can use the local UI without submitting the local registration form.
+func TestPersistedEnrollmentUnlocksLocalUI(t *testing.T) {
+	web, unregisteredAgent := newUnregisteredWeb(t)
+	cfg := unregisteredAgent.cfg
+	if err := SaveState(cfg.StateDir, &State{
+		TenantID:        1,
+		NodeID:          42,
+		SN:              cfg.SN,
+		AgentToken:      "persisted-agent-token",
+		AppliedVersions: map[string]int64{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	agent, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web, err = NewWebServer(agent, "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("创建已入网设备的本地 Web 失败: %v", err)
+	}
+	web.restart = func() {}
+	if !web.isRegistered() {
+		t.Fatal("已有控制面节点身份的设备应可使用本地管理界面")
+	}
+
+	srv := httptest.NewServer(web.engine)
+	defer srv.Close()
+	var reg struct {
+		Data struct {
+			Registered    bool   `json:"registered"`
+			ControllerURL string `json:"controllerUrl"`
+		} `json:"data"`
+	}
+	if code := getJSON(t, srv.URL+"/api/v1/public/registration", "", &reg); code != http.StatusOK {
+		t.Fatalf("读取已入网状态应成功，实际 %d", code)
+	}
+	if !reg.Data.Registered || reg.Data.ControllerURL != cfg.ControllerURL {
+		t.Fatalf("已入网设备应显示控制器状态: %+v", reg.Data)
+	}
+	if _, code := login(t, web, testPIN); code != http.StatusOK {
+		t.Fatalf("已入网设备应允许管理员登录，实际 %d", code)
+	}
+}
+
 // TestRollback 一键回滚：清除注册状态与凭据，回到未注册闸门。
 func TestRollback(t *testing.T) {
 	web, a := newTestWeb(t)

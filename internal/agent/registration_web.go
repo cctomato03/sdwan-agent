@@ -12,21 +12,31 @@ import (
 	"github.com/cctomato03/sdwan-agent/internal/host"
 )
 
-// isRegistered 返回当前设备是否已完成现场注册。
-func (w *WebServer) isRegistered() bool {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.reg != nil && w.reg.Registered
-}
-
-// registrationView 是注册页需要的公开信息（不含任何凭据）。
-func (w *WebServer) registrationView() gin.H {
+// currentRegistration 返回本地向导状态，并兼容通过配置文件或引导脚本
+// 完成控制面入网的节点。后者无需重复经过本地注册页。
+func (w *WebServer) currentRegistration() Registration {
 	w.mu.Lock()
 	reg := Registration{}
 	if w.reg != nil {
 		reg = *w.reg
 	}
 	w.mu.Unlock()
+	if reg.Registered || !w.agent.IsEnrolled() {
+		return reg
+	}
+	reg.Registered = true
+	reg.ControllerURL = w.agent.cfg.ControllerURL
+	return reg
+}
+
+// isRegistered 返回本地管理界面是否可以开放。
+func (w *WebServer) isRegistered() bool {
+	return w.currentRegistration().Registered
+}
+
+// registrationView 是注册页需要的公开信息（不含任何凭据）。
+func (w *WebServer) registrationView() gin.H {
+	reg := w.currentRegistration()
 	hostname, _ := os.Hostname()
 	// 设备标识实时按当前硬件解析（不读缓存文件），保证每台设备读到自己的标识。
 	info := w.agent.DeviceIDInfo()

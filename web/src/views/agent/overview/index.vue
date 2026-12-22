@@ -35,7 +35,7 @@
           <ElDescriptions :column="1" border>
             <ElDescriptionsItem label="节点状态">
               <span :class="status?.nodeStatus === 'online' ? 'text-green-600' : 'text-gray-500'">
-                {{ status?.nodeStatus || '-' }}
+                {{ nodeStatusText }}
               </span>
             </ElDescriptionsItem>
             <ElDescriptionsItem label="节点 ID">{{ status?.nodeId || '-' }}</ElDescriptionsItem>
@@ -111,19 +111,29 @@
   const networks = computed(() => status.value?.networks || [])
   const auth = computed<AgentAuthorization | null>(() => status.value?.authorization || null)
 
-  const phaseText = computed(() => {
-    const p = status.value?.phase
-    if (p === 'ready') return '运行中'
-    if (p === 'pending') return '待审批'
-    if (p === 'claiming') return '领取凭据'
-    if (p === 'blocked') return '已阻断'
-    return p || '未连接'
-  })
+  const phaseLabels: Record<string, string> = {
+    starting: '启动中',
+    enrolling: '入网中',
+    ready: '运行中',
+    waiting: '等待中',
+    blocked: '已阻断',
+    error: '异常'
+  }
+  const nodeStatusLabels: Record<string, string> = {
+    online: '在线',
+    pending: '待审批',
+    offline: '离线',
+    blocked: '已阻断',
+    revoked: '已吊销'
+  }
+
+  const phaseText = computed(() => phaseLabels[status.value?.phase || ''] || '未连接')
+  const nodeStatusText = computed(() => nodeStatusLabels[status.value?.nodeStatus || ''] || '-')
   const phaseType = computed(() => {
     const p = status.value?.phase
     if (p === 'ready') return 'success'
-    if (p === 'blocked') return 'danger'
-    if (p === 'pending' || p === 'claiming') return 'warning'
+    if (p === 'blocked' || p === 'error') return 'danger'
+    if (p === 'starting' || p === 'enrolling' || p === 'waiting') return 'warning'
     return 'info'
   })
 
